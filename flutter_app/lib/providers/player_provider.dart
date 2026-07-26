@@ -91,6 +91,13 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
   final void Function(PlayMode mode)? _onPlayModeChanged;
   final Random _random = Random();
 
+  // Base offset for CUE/transcoded streams that seek by reloading the source
+  // with a ?seek= param. Reported position = _seekOffset + player position.
+  Duration _seekOffset = Duration.zero;
+  // Whether the current source is a local cached file (natively seekable) vs a
+  // live ffmpeg stream (needs reload-seek for CUE tracks).
+  bool _playingFromCache = false;
+
   AudioPlayer get _player => _handler.player;
 
   PlayerNotifier(
@@ -106,7 +113,9 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
 
   void _init() {
     _player.positionStream.listen((pos) {
-      state = state.copyWith(position: pos);
+      // CUE/transcoded streams restart at 0 after a ?seek= reload, so add the
+      // server-side offset to report the real track position.
+      state = state.copyWith(position: _seekOffset + pos);
     });
 
     _player.durationStream.listen((dur) {
@@ -133,9 +142,10 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
       state = state.copyWith(volume: vol);
     });
 
-    // Listen for skip actions from notification controls
+    // Listen for skip/seek actions from system/notification controls
     _handler.skipToNextStream.listen((_) => unawaited(next()));
     _handler.skipToPreviousStream.listen((_) => unawaited(previous()));
+    _handler.seekStream.listen((pos) => unawaited(seek(pos)));
   }
 
   Future<void> _onSongComplete() async {
@@ -173,6 +183,9 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
         ? Duration(seconds: song.duration)
         : Duration.zero;
 
+    // A fresh load always starts at the track beginning.
+    _seekOffset = Duration.zero;
+
     state = state.copyWith(
       currentSong: song,
       queue: newQueue,
@@ -190,12 +203,14 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
       // Check local cache first
       final cachedPath = _cache.getCachedPath(song.id);
       if (cachedPath != null) {
+        _playingFromCache = true;
         await _handler.playSongFile(
           song: song,
           filePath: cachedPath,
           artUri: artUri,
         );
       } else {
+        _playingFromCache = false;
         final url = _api.getStreamUrl(
           song.id,
           isCueTrack: song.isCueTrack ?? false,
@@ -227,7 +242,36 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
     }
   }
 
-  Future<void> seek(Duration position) async => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    final song = state.currentSong;
+    final maxDuration = state.duration;
+    var target = position < Duration.zero ? Duration.zero : position;
+    if (maxDuration > Duration.zero && target > maxDuration) {
+      target = maxDuration;
+    }
+
+    // Streamed CUE tracks are served via ffmpeg and cannot be byte-range
+    // seeked; reload the source telling the server to start at the offset.
+    // Cached files and non-CUE tracks seek natively.
+    if (!_playingFromCache && (song?.isCueTrack ?? false)) {
+      _seekOffset = target;
+      final artUri = song!.coverImage != null
+          ? '${_api.baseUrl}${song.coverImage}'
+          : null;
+      final url = _api.getStreamUrl(
+        song.id,
+        isCueTrack: true,
+        bitrate: state.quality,
+        seek: target.inSeconds,
+      );
+      state = state.copyWith(position: target);
+      await _handler.playSongMedia(song: song, url: url, artUri: artUri);
+      await _player.setVolume(state.effectiveVolume);
+      await _player.play();
+    } else {
+      await _player.seek(target);
+    }
+  }
 
   Future<void> next() async {
     if (state.queue.isEmpty) return;

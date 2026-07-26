@@ -171,10 +171,14 @@ class ApiClient {
     return Song.fromJson(response.data as Map<String, dynamic>);
   }
 
-  String getStreamUrl(int id, {bool isCueTrack = false, String? bitrate}) {
+  String getStreamUrl(int id,
+      {bool isCueTrack = false, String? bitrate, int? seek}) {
     final params = <String, dynamic>{};
     if (isCueTrack) params['cue'] = '1';
     if (bitrate != null) params['bitrate'] = bitrate;
+    // In-track seek offset (seconds) for ffmpeg-backed streams (CUE tracks,
+    // transcoded output) that cannot be byte-range seeked.
+    if (seek != null && seek > 0) params['seek'] = seek;
     final query = params.isNotEmpty
         ? '?${params.entries.map((e) => '${e.key}=${e.value}').join('&')}'
         : '';

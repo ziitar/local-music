@@ -10,12 +10,14 @@ import '../models/song.dart';
 class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   final AudioPlayer _player;
 
-  // Streams for skip actions triggered from notification controls
+  // Streams for actions triggered from system/notification controls
   final _skipNextController = StreamController<void>.broadcast();
   final _skipPreviousController = StreamController<void>.broadcast();
+  final _seekController = StreamController<Duration>.broadcast();
 
   Stream<void> get skipToNextStream => _skipNextController.stream;
   Stream<void> get skipToPreviousStream => _skipPreviousController.stream;
+  Stream<Duration> get seekStream => _seekController.stream;
 
   AudioPlayerHandler({AudioPipeline? pipeline})
       : _player = AudioPlayer(audioPipeline: pipeline) {
@@ -126,7 +128,12 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
   }
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    // Delegate to the provider so CUE tracks (which reload the stream to seek)
+    // are handled correctly; the provider ultimately calls _player.seek() for
+    // natively-seekable sources.
+    _seekController.add(position);
+  }
 
   @override
   Future<void> skipToNext() async {
@@ -169,6 +176,7 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
   void dispose() {
     _skipNextController.close();
     _skipPreviousController.close();
+    _seekController.close();
     _player.dispose();
   }
 }
