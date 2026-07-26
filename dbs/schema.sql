@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS songs (
     title VARCHAR(255) NOT NULL,
     album_id INTEGER REFERENCES albums(id) ON DELETE SET NULL,
     track_no INTEGER,
+    disk_no INTEGER,
     duration INT,
     file_path VARCHAR(500) UNIQUE NOT NULL,
     quality VARCHAR(20) CHECK (quality IN ('128k', '192k', '320k', 'lossless')),

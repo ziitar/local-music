@@ -47,6 +47,8 @@ export interface SongMetadata {
   originalBitrate?: number;
   trackNo?: number;
   trackTotal?: number;
+  discNo?: number; // Which disc this track is on (multi-disc albums)
+  discTotal?: number; // Total number of discs in the album
   year?: number;
   coverPath?: string;
   coverData?: {
@@ -164,6 +166,8 @@ export async function parseAudioFile(
         quality,
         trackNo: tag.track,
         trackTotal: tag.trackCount,
+        discNo: tag.disc || undefined,
+        discTotal: tag.discCount || undefined,
         year: tag.year || undefined,
         coverData,
         fileSize,
@@ -267,6 +271,8 @@ async function parseWithMusicMetadata(
     quality,
     trackNo: metadata.common.track?.no ?? undefined,
     trackTotal: metadata.common.track?.of ?? undefined,
+    discNo: metadata.common.disk?.no ?? undefined,
+    discTotal: metadata.common.disk?.of ?? undefined,
     year: metadata.common.year,
     coverData,
     fileSize: size,
@@ -397,7 +403,7 @@ async function linkAlbumArtists(
 export async function getOrCreateAlbum(
   albumTitle: string,
   _artistId: number | null, // Deprecated - artists linked via junction table
-  metadata: { trackTotal?: number; year?: number } = {},
+  metadata: { trackTotal?: number; discTotal?: number; year?: number } = {},
 ): Promise<number> {
   const cleaned = cleanTitle(albumTitle);
 
@@ -411,10 +417,10 @@ export async function getOrCreateAlbum(
   }
 
   const result = await sql`
-    INSERT INTO albums (title, track_total, release_year)
+    INSERT INTO albums (title, track_total, disk_total, release_year)
     VALUES (${cleaned}, ${metadata.trackTotal || null}, ${
-    metadata.year || null
-  })
+    metadata.discTotal || null
+  }, ${metadata.year || null})
     RETURNING id
   `;
 
@@ -623,6 +629,8 @@ export async function parseCueTracks(
         let originalBitrate = 1000; // Default for lossless
         let coverData: { data: Uint8Array; mimeType: string } | undefined;
         let trackTotal: number | undefined;
+        let discNo: number | undefined;
+        let discTotal: number | undefined;
         let year: number | undefined;
 
         try {
@@ -649,8 +657,11 @@ export async function parseCueTracks(
               };
             }
 
-            // Extract track total and year from audio file metadata
+            // Extract track/disc totals and year from audio file metadata.
+            // All tracks in one CUE audio file share the same disc (e.g. CD1).
             trackTotal = tag.trackCount;
+            discNo = tag.disc || undefined;
+            discTotal = tag.discCount || undefined;
             year = tag.year || undefined;
           } finally {
             audioFile.dispose();
@@ -692,6 +703,8 @@ export async function parseCueTracks(
               originalBitrate,
               trackNo: i + 1,
               trackTotal: trackTotal || file.tracks.length,
+              discNo,
+              discTotal,
               year,
               coverData,
               isCueTrack: true,
@@ -796,6 +809,7 @@ export async function insertSong(metadata: SongMetadata): Promise<boolean> {
     // Get or create album (without artist_id, we'll link later)
     const albumId = await getOrCreateAlbum(metadata.album, null, {
       trackTotal: metadata.trackTotal,
+      discTotal: metadata.discTotal,
       year: metadata.year,
     });
 
@@ -847,12 +861,13 @@ export async function insertSong(metadata: SongMetadata): Promise<boolean> {
     // Insert song (no artist_id field anymore)
     const result = await sql`
       INSERT INTO songs (
-        title, album_id, duration, file_path, quality,
+        title, album_id, track_no, disk_no, duration, file_path, quality,
         original_bitrate, file_size, format, cover_image,
         is_cue_track, cue_file_path, track_start_time, track_end_time,
         file_hash
       ) VALUES (
-        ${metadata.title}, ${albumId},
+        ${metadata.title}, ${albumId}, ${getDbValue(metadata.trackNo, null)},
+        ${getDbValue(metadata.discNo, null)},
         ${metadata.duration}, ${metadata.filePath}, ${metadata.quality},
         ${
       metadata.originalBitrate || null
