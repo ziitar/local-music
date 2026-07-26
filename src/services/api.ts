@@ -214,13 +214,18 @@ export const songs = {
     return request<Song>(`/api/songs/${id}`);
   },
 
-  async streamUrl(
+  streamUrl(
     id: number,
-    options?: { isCueTrack?: boolean; bitrate?: string },
-  ): Promise<string> {
+    options?: { isCueTrack?: boolean; bitrate?: string; seek?: number },
+  ): string {
     const params = new URLSearchParams();
     if (options?.isCueTrack) params.set("cue", "1");
     if (options?.bitrate) params.set("bitrate", options.bitrate);
+    // In-track seek offset (seconds) for ffmpeg-backed streams that cannot be
+    // byte-range seeked (CUE tracks, transcoded output).
+    if (options?.seek && options.seek > 0) {
+      params.set("seek", String(Math.floor(options.seek)));
+    }
     const query = params.toString();
     return `${API_BASE}/api/songs/${id}/stream${query ? `?${query}` : ""}`;
   },

@@ -1,4 +1,4 @@
-import { Router } from "@oak/oak";
+import { Context, Router } from "@oak/oak";
 import { sql } from "../services/db.ts";
 import { scanMusicFiles } from "../services/scanner.ts";
 import { parseBitrate } from "../utils/metadataCleaner.ts";
@@ -7,15 +7,27 @@ import { analyzeLoudness } from "../utils/loudnessAnalyzer.ts";
 
 const router = new Router();
 
-// Global map to track active CUE streams for interrupt handling
-const activeCueStreams = new Map<string, Deno.ChildProcess>();
+// Global map to track active ffmpeg streams (CUE + transcode) for interrupt handling
+const activeStreams = new Map<string, Deno.ChildProcess>();
+
+/** Subset of the songs row needed for streaming. */
+interface StreamSong {
+  id: number;
+  title: string;
+  file_path: string;
+  format: string;
+  quality: string;
+  original_bitrate: number | null;
+  is_cue_track: boolean;
+  cue_file_path: string | null;
+  track_start_time: number | null;
+  track_end_time: number | null;
+}
 
 // 读取配置文件获取ffmpeg路径
 function getFfmpegPath(): string | null {
   try {
-    const ffmpegPath = Deno.env.get("FFMPEG_PATH");
-    console.log("FFmpeg path:", ffmpegPath);
-    return ffmpegPath || null;
+    return Deno.env.get("FFMPEG_PATH") || null;
   } catch {
     return null;
   }
@@ -299,6 +311,10 @@ router.get("/api/songs/:id", async (ctx) => {
 router.get("/api/songs/:id/stream", async (ctx) => {
   const id = parseInt(ctx.params.id);
   const requestedBitrate = ctx.request.url.searchParams.get("bitrate");
+  // In-track seek offset (seconds). Used for ffmpeg-backed streams (CUE tracks
+  // and transcoded output) which cannot be byte-range seeked.
+  const seekParam = ctx.request.url.searchParams.get("seek");
+  const seekSeconds = seekParam ? Math.max(0, parseFloat(seekParam) || 0) : 0;
 
   if (isNaN(id)) {
     ctx.response.status = 400;
@@ -319,28 +335,17 @@ router.get("/api/songs/:id/stream", async (ctx) => {
     return;
   }
 
-  const song = result[0];
+  const song = result[0] as StreamSong;
 
   try {
-    // Handle bitrate transcoding request for regular files
+    // Handle bitrate transcoding request for regular files.
+    // Only transcode when target is strictly lower than original; otherwise
+    // fall through to streaming the original file.
     if (requestedBitrate && !song.is_cue_track && song.original_bitrate) {
       const targetBitrate = parseBitrate(requestedBitrate);
-
-      // Only transcode if target is lower than original
-      // For "lossless" requests on lossy files, just stream original
       if (targetBitrate > 0 && targetBitrate < song.original_bitrate) {
-        console.log(
-          `Transcoding song ${song.id} from ${song.original_bitrate}kbps to ${targetBitrate}kbps`,
-        );
-        await streamTranscoded(ctx, song, targetBitrate);
+        await streamTranscoded(ctx, song, targetBitrate, seekSeconds);
         return;
-      }
-
-      // If target is equal or higher than original, just stream original
-      if (targetBitrate >= song.original_bitrate) {
-        console.log(
-          `Streaming original (requested ${targetBitrate}kbps, original is ${song.original_bitrate}kbps)`,
-        );
       }
     }
 
@@ -349,11 +354,11 @@ router.get("/api/songs/:id/stream", async (ctx) => {
       const targetBitrate = requestedBitrate
         ? parseBitrate(requestedBitrate)
         : null;
-      await streamCueTrack(ctx, song, targetBitrate);
+      await streamCueTrack(ctx, song, targetBitrate, seekSeconds);
       return;
     }
 
-    // 普通单曲播放
+    // 普通单曲播放（原生 Range 支持，seek 由字节范围完成）
     await streamRegularFile(ctx, song);
   } catch (error) {
     console.error("Stream error:", error);
@@ -363,32 +368,222 @@ router.get("/api/songs/:id/stream", async (ctx) => {
 });
 
 /**
- * 流式传输普通音频文件（支持断点续传和Chunked Transfer）
+ * Stream a bounded slice of an open file in 64 KiB chunks, always closing the
+ * descriptor on completion, cancel, or error. `totalBytes` caps how much is
+ * read from the current file position — memory stays O(chunk), not O(file).
  */
-async function streamRegularFile(ctx: any, song: any) {
+function boundedFileStream(
+  file: Deno.FsFile,
+  totalBytes: number,
+): ReadableStream<Uint8Array> {
+  const CHUNK = 64 * 1024;
+  let remaining = totalBytes;
+  let closed = false;
+  const closeOnce = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      file.close();
+    } catch {
+      // Already closed.
+    }
+  };
+
+  return new ReadableStream({
+    async pull(controller) {
+      if (remaining <= 0) {
+        closeOnce();
+        controller.close();
+        return;
+      }
+      const buffer = new Uint8Array(Math.min(CHUNK, remaining));
+      let bytesRead: number | null;
+      try {
+        bytesRead = await file.read(buffer);
+      } catch (error) {
+        closeOnce();
+        controller.error(error);
+        return;
+      }
+      if (bytesRead === null) {
+        closeOnce();
+        controller.close();
+        return;
+      }
+      remaining -= bytesRead;
+      controller.enqueue(
+        bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead),
+      );
+      if (remaining <= 0) {
+        closeOnce();
+        controller.close();
+      }
+    },
+    cancel() {
+      closeOnce();
+    },
+  });
+}
+
+/**
+ * Spawn ffmpeg with `args`, pipe stdout to the HTTP response, and guarantee the
+ * child is killed and reaped (`await process.status`) on completion, client
+ * cancel, or error — preventing zombie processes and leaked pipes. stderr is
+ * drained concurrently so ffmpeg never blocks on a full stderr buffer.
+ * Returns false (and sets a 500 body) if ffmpeg could not be started.
+ */
+function pipeFfmpegToResponse(
+  ctx: Context,
+  args: string[],
+  streamId: string,
+  headers: Record<string, string>,
+): boolean {
+  const ffmpegPath = getFfmpegPath();
+  if (!ffmpegPath) {
+    ctx.response.status = 500;
+    ctx.response.body = { message: "FFmpeg not configured" };
+    return false;
+  }
+
+  let process: Deno.ChildProcess;
+  try {
+    process = new Deno.Command(ffmpegPath, {
+      args,
+      stdout: "piped",
+      stderr: "piped",
+    }).spawn();
+  } catch (error) {
+    console.error("Failed to spawn ffmpeg:", error);
+    ctx.response.status = 500;
+    ctx.response.body = { message: "Failed to start transcoding" };
+    return false;
+  }
+
+  activeStreams.set(streamId, process);
+
+  ctx.response.status = 200;
+  for (const [key, value] of Object.entries(headers)) {
+    ctx.response.headers.set(key, value);
+  }
+
+  const reader = process.stdout.getReader();
+  let finished = false;
+  const finish = async () => {
+    if (finished) return;
+    finished = true;
+    try {
+      reader.releaseLock();
+    } catch {
+      // Lock already released.
+    }
+    try {
+      process.kill();
+    } catch {
+      // Process already exited.
+    }
+    // Reap the child so its handle and pipes are released.
+    try {
+      await process.status;
+    } catch {
+      // Already reaped.
+    }
+    activeStreams.delete(streamId);
+  };
+
+  // Drain stderr concurrently; surface genuine ffmpeg errors only.
+  (async () => {
+    const decoder = new TextDecoder();
+    const stderrReader = process.stderr.getReader();
+    try {
+      while (!finished) {
+        const { done, value } = await stderrReader.read();
+        if (done) break;
+        const msg = decoder.decode(value);
+        if (/error/i.test(msg)) {
+          console.error(`FFmpeg [${streamId}]:`, msg.trim());
+        }
+      }
+    } catch {
+      // stderr closed / process killed.
+    } finally {
+      try {
+        stderrReader.releaseLock();
+      } catch {
+        // Lock already released.
+      }
+    }
+  })();
+
+  ctx.response.body = new ReadableStream({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (finished) return;
+        if (done) {
+          controller.close();
+          await finish();
+        } else {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        if (!finished) {
+          console.error(`FFmpeg stream error [${streamId}]:`, error);
+        }
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+        await finish();
+      }
+    },
+    async cancel() {
+      await finish();
+    },
+  });
+
+  return true;
+}
+
+/**
+ * 流式传输普通音频文件（支持 Range 断点续传 / 拖动，内存占用恒定）
+ */
+async function streamRegularFile(ctx: Context, song: StreamSong) {
   const file = await Deno.open(song.file_path, { read: true });
-  const fileStat = await file.stat();
-  const fileSize = fileStat.size;
+  let fileSize: number;
+  try {
+    fileSize = (await file.stat()).size;
+  } catch (error) {
+    file.close();
+    throw error;
+  }
 
+  const contentType = getContentType(song.format);
   const range = ctx.request.headers.get("range");
-
-  // Default chunk size when no end range specified (2MB)
+  // Cap open-ended range requests so a bare "bytes=0-" returns a chunk rather
+  // than the whole file — keeps players responsive while seeking.
   const DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024;
 
   if (range) {
-    // Handle Range request for seeking/resuming
     const parts = range.replace(/bytes=/, "").split("-");
-    const start = parseInt(parts[0]) || 0;
+    let start = parseInt(parts[0], 10);
+    if (isNaN(start)) start = 0;
 
-    // If no end specified, limit to DEFAULT_CHUNK_SIZE for better streaming
-    let end: number;
-    if (parts[1] && parts[1].trim() !== "") {
-      end = parseInt(parts[1]);
-    } else {
-      // No end specified - return a chunk instead of entire file
-      end = Math.min(start + DEFAULT_CHUNK_SIZE - 1, fileSize - 1);
+    let end = parts[1] && parts[1].trim() !== ""
+      ? parseInt(parts[1], 10)
+      : Math.min(start + DEFAULT_CHUNK_SIZE - 1, fileSize - 1);
+    if (isNaN(end) || end >= fileSize) end = fileSize - 1;
+
+    // Unsatisfiable range → 416
+    if (start < 0 || start >= fileSize || start > end) {
+      file.close();
+      ctx.response.status = 416;
+      ctx.response.headers.set("Content-Range", `bytes */${fileSize}`);
+      ctx.response.body = { message: "Requested range not satisfiable" };
+      return;
     }
 
+    await file.seek(start, Deno.SeekMode.Start);
     const chunkSize = end - start + 1;
 
     ctx.response.status = 206;
@@ -398,62 +593,35 @@ async function streamRegularFile(ctx: any, song: any) {
     );
     ctx.response.headers.set("Accept-Ranges", "bytes");
     ctx.response.headers.set("Content-Length", chunkSize.toString());
-    ctx.response.headers.set("Content-Type", getContentType(song.format));
-
-    // Stream the requested range
-    await file.seek(start, Deno.SeekMode.Start);
-    const buffer = new Uint8Array(chunkSize); // 2MB chunks
-    const bytesRead = await file.read(buffer);
-    if(!bytesRead) {
-      ctx.response.status = 500;
-      ctx.response.body = { message: "Failed to read file" };
-    }
-    ctx.response.body = buffer;
+    ctx.response.headers.set("Content-Type", contentType);
+    ctx.response.body = boundedFileStream(file, chunkSize);
   } else {
-    // Full file streaming with chunked transfer
     ctx.response.status = 200;
     ctx.response.headers.set("Content-Length", fileSize.toString());
-    ctx.response.headers.set("Content-Type", getContentType(song.format));
+    ctx.response.headers.set("Content-Type", contentType);
     ctx.response.headers.set("Accept-Ranges", "bytes");
-
-    // Stream file in chunks
-    const stream = new ReadableStream({
-      async pull(controller) {
-        const buffer = new Uint8Array(64 * 1024); // 64KB chunks
-        const bytesRead = await file.read(buffer);
-
-        if (bytesRead === null) {
-          file.close();
-          controller.close();
-        } else {
-          controller.enqueue(buffer.slice(0, bytesRead));
-        }
-      },
-      cancel() {
-        file.close();
-      },
-    });
-
-    ctx.response.body = stream;
+    ctx.response.body = boundedFileStream(file, fileSize);
   }
 }
 
 /**
- * 使用ffmpeg流式传输整轨音乐中的特定音轨（支持中断和转码）
+ * 使用 ffmpeg 流式传输整轨(CUE)音乐中的特定音轨。
+ * 支持转码与音轨内 seek（seekSeconds，秒）——ffmpeg 用 -ss/-t 精确截取片段，
+ * 进程生命周期由 pipeFfmpegToResponse 统一管理（防止僵尸进程/管道泄漏）。
  */
-async function streamCueTrack(ctx: any, song: any, targetBitrate?: number | null) {
-  const ffmpegPath = getFfmpegPath();
-
-  if (!ffmpegPath) {
-    ctx.response.status = 500;
-    ctx.response.body = { message: "FFmpeg not configured" };
-    return;
-  }
-
-  // 提取源音频文件路径（去掉#track-后缀）
+async function streamCueTrack(
+  ctx: Context,
+  song: StreamSong,
+  targetBitrate: number | null,
+  seekSeconds: number,
+) {
+  // 提取源音频文件路径（去掉 #track- 后缀）
   const sourceFile = song.file_path.split("#track-")[0];
-  const startTime = song.track_start_time || 0;
-  const endTime = song.track_end_time;
+  const trackStart = song.track_start_time ?? 0;
+  const trackEnd = song.track_end_time; // 绝对秒；最后一轨可能为 null
+  const trackDuration = trackEnd != null
+    ? Math.max(0, trackEnd - trackStart)
+    : null;
 
   // 检查源文件是否存在
   try {
@@ -464,160 +632,64 @@ async function streamCueTrack(ctx: any, song: any, targetBitrate?: number | null
     return;
   }
 
-  // 生成唯一的stream ID用于追踪
-  const streamId = `${song.id}_${Date.now()}`;
+  // 归一化并夹紧音轨内 seek 偏移
+  let offset = seekSeconds > 0 ? seekSeconds : 0;
+  if (trackDuration != null && offset > trackDuration) {
+    offset = Math.max(0, trackDuration - 1);
+  }
+  const startTime = trackStart + offset;
+  const remaining = trackDuration != null
+    ? Math.max(0, trackDuration - offset)
+    : null;
 
   // 判断是否需要转码（目标比特率小于原始比特率）
-  const originalBitrate = song.original_bitrate || 1411; // Default to CD quality for lossless
-  const shouldTranscode = targetBitrate && targetBitrate > 0 && targetBitrate < originalBitrate;
+  const originalBitrate = song.original_bitrate || 1411; // 无损默认按 CD 比特率
+  const shouldTranscode = !!targetBitrate && targetBitrate > 0 &&
+    targetBitrate < originalBitrate;
 
-  // 构建ffmpeg命令参数
   const { format: outputFormat, codec } = getFfmpegFormat(song.format);
   const args = [
-    "-hwaccel",
-    "vaapi", // Intel GPU hardware acceleration
-    "-ss",
-    startTime.toString(), // 开始时间
-    ...(endTime ? ["-to", endTime.toString()] : []), // 结束时间（如果有）
-    "-i",
-    sourceFile, // 输入文件
-    ...(shouldTranscode ? ["-b:a", `${targetBitrate}k`] : []), // 目标比特率（如果需要转码）
-    "-f",
-    shouldTranscode ? "mp3" : outputFormat, // 转码时输出MP3，否则保持原格式
-    "-acodec",
-    shouldTranscode ? "libmp3lame" : codec, // 转码时使用libmp3lame，否则按原格式
-    "-vn", // 禁用视频
-    "-map_metadata",
-    "-1", // 跳过元数据以加快处理
-    "-", // 输出到stdout
+    "-hwaccel", "vaapi", // Intel GPU 硬件加速
+    "-ss", startTime.toString(), // 起始时间（音轨起点 + seek 偏移）
+    ...(remaining != null ? ["-t", remaining.toString()] : []), // 截取时长
+    "-i", sourceFile,
+    ...(shouldTranscode ? ["-b:a", `${targetBitrate}k`] : []),
+    "-f", shouldTranscode ? "mp3" : outputFormat,
+    "-acodec", shouldTranscode ? "libmp3lame" : codec,
+    "-vn",
+    "-map_metadata", "-1",
+    "-",
   ];
 
   if (shouldTranscode) {
     console.log(
-      `Transcoding CUE track ${song.id} from ${originalBitrate}kbps to ${targetBitrate}kbps`,
+      `Transcoding CUE track ${song.id} → ${targetBitrate}kbps (offset ${offset}s)`,
     );
   }
 
-  // 执行ffmpeg命令
-  const command = new Deno.Command(ffmpegPath, {
-    args,
-    stdout: "piped",
-    stderr: "piped",
+  // 响应头（APE 输出为 FLAC，转码时输出 MP3）
+  const contentType = shouldTranscode
+    ? "audio/mpeg"
+    : song.format === ".ape"
+    ? "audio/flac"
+    : getContentType(song.format);
+
+  pipeFfmpegToResponse(ctx, args, `${song.id}_${Date.now()}`, {
+    "Content-Type": contentType,
+    "Accept-Ranges": "none", // ffmpeg 流不支持字节 range，seek 走 ?seek= 参数
+    "Cache-Control": "no-cache",
   });
-
-  const process = command.spawn();
-
-  // 追踪这个活动流
-  activeCueStreams.set(streamId, process);
-
-  // 设置响应头（注意：APE格式输出为FLAC，转码时输出MP3）
-  ctx.response.status = 200;
-  let outputContentType: string;
-  if (shouldTranscode) {
-    outputContentType = "audio/mpeg";
-  } else if (song.format === ".ape") {
-    outputContentType = "audio/flac";
-  } else {
-    outputContentType = getContentType(song.format);
-  }
-  ctx.response.headers.set("Content-Type", outputContentType);
-  ctx.response.headers.set("Accept-Ranges", "none"); // ffmpeg流不支持range请求
-  if (shouldTranscode) {
-    ctx.response.headers.set("Cache-Control", "no-cache");
-  }
-
-  // 流式传输
-  const reader = process.stdout.getReader();
-  const stderrReader = process.stderr.getReader();
-  const decoder = new TextDecoder();
-  let isCancelled = false;
-
-  const stream = new ReadableStream({
-    async pull(controller) {
-      if (isCancelled) return;
-      try {
-        const { done, value } = await reader.read();
-        // Check again after async operation - stream might be cancelled during read
-        if (isCancelled) return;
-        if (done) {
-          activeCueStreams.delete(streamId);
-          try {
-            controller.close();
-          } catch {
-            // Controller might already be closed
-          }
-        } else {
-          try {
-            controller.enqueue(value);
-          } catch {
-            // Stream might be cancelled during enqueue
-          }
-        }
-      } catch (error) {
-        if (!isCancelled) {
-          console.error("CUE stream error:", error);
-        }
-        activeCueStreams.delete(streamId);
-        try {
-          controller.close();
-        } catch {
-          // Controller might already be closed
-        }
-      }
-    },
-    cancel() {
-      isCancelled = true;
-      activeCueStreams.delete(streamId);
-      try {
-        reader.releaseLock();
-      } catch {
-        // Locks might already be released
-      }
-      try {
-        stderrReader.releaseLock();
-      } catch {
-        // Locks might already be released
-      }
-      try {
-        process.kill();
-      } catch {
-        // 进程可能已结束
-      }
-    },
-  });
-
-  ctx.response.body = stream;
-
-  // 处理ffmpeg错误输出（当客户端断开时停止读取）
-  (async () => {
-    try {
-      while (!isCancelled) {
-        const { done, value } = await stderrReader.read();
-        if (done) break;
-        if (!isCancelled) {
-          console.log(decoder.decode(value));
-        }
-      }
-    } catch {
-      // 忽略错误（可能是流被取消）
-    } finally {
-      activeCueStreams.delete(streamId);
-    }
-  })();
 }
 
 /**
- * 使用ffmpeg转码音频流（用于降低比特率）
+ * 使用 ffmpeg 转码普通音频文件（降低比特率），支持可选的 seek 偏移。
  */
-async function streamTranscoded(ctx: any, song: any, targetBitrate: number) {
-  const ffmpegPath = getFfmpegPath();
-
-  if (!ffmpegPath) {
-    ctx.response.status = 500;
-    ctx.response.body = { message: "FFmpeg not configured" };
-    return;
-  }
-
+async function streamTranscoded(
+  ctx: Context,
+  song: StreamSong,
+  targetBitrate: number,
+  seekSeconds: number,
+) {
   // 检查源文件是否存在
   try {
     await Deno.stat(song.file_path);
@@ -627,133 +699,28 @@ async function streamTranscoded(ctx: any, song: any, targetBitrate: number) {
     return;
   }
 
-  const streamId = `transcode_${song.id}_${Date.now()}`;
-
-  // 构建ffmpeg转码命令
-  // Use -map_metadata -1 to skip metadata for faster transcoding
+  // Use -map_metadata -1 to skip metadata for faster transcoding.
   const args = [
-    "-hwaccel",
-    "vaapi", // Intel GPU hardware acceleration
-    "-i",
-    song.file_path, // 输入文件
-    "-map_metadata",
-    "-1", // Skip metadata for speed
-    "-b:a",
-    `${targetBitrate}k`, // 目标比特率
-    "-f",
-    "mp3", // 输出为MP3
-    "-vn", // No video
-    "-", // 输出到stdout
+    "-hwaccel", "vaapi", // Intel GPU 硬件加速
+    ...(seekSeconds > 0 ? ["-ss", seekSeconds.toString()] : []),
+    "-i", song.file_path,
+    "-map_metadata", "-1",
+    "-b:a", `${targetBitrate}k`,
+    "-f", "mp3",
+    "-vn",
+    "-",
   ];
 
-  console.log(`FFmpeg transcoding args: ${args.join(" ")}`);
+  console.log(
+    `Transcoding song ${song.id} → ${targetBitrate}kbps` +
+      (seekSeconds > 0 ? ` (from ${seekSeconds}s)` : ""),
+  );
 
-  // 执行ffmpeg命令
-  const command = new Deno.Command(ffmpegPath, {
-    args,
-    stdout: "piped",
-    stderr: "piped",
+  pipeFfmpegToResponse(ctx, args, `transcode_${song.id}_${Date.now()}`, {
+    "Content-Type": "audio/mpeg",
+    "Accept-Ranges": "none",
+    "Cache-Control": "no-cache",
   });
-
-  let process: Deno.ChildProcess;
-  try {
-    process = command.spawn();
-  } catch (error) {
-    console.error("Failed to spawn ffmpeg:", error);
-    ctx.response.status = 500;
-    ctx.response.body = { message: "Failed to start transcoding" };
-    return;
-  }
-
-  activeCueStreams.set(streamId, process);
-
-  // 设置响应头
-  ctx.response.status = 200;
-  ctx.response.headers.set("Content-Type", "audio/mpeg");
-  ctx.response.headers.set("Accept-Ranges", "none");
-  ctx.response.headers.set("Cache-Control", "no-cache");
-
-  // 流式传输
-  const reader = process.stdout.getReader();
-  const stderrReader = process.stderr.getReader();
-  let isCancelled = false;
-
-  const stream = new ReadableStream({
-    async pull(controller) {
-      if (isCancelled) return;
-      try {
-        const { done, value } = await reader.read();
-        // Check again after async operation - stream might be cancelled during read
-        if (isCancelled) return;
-        if (done) {
-          activeCueStreams.delete(streamId);
-          try {
-            controller.close();
-          } catch {
-            // Controller might already be closed
-          }
-        } else {
-          try {
-            controller.enqueue(value);
-          } catch {
-            // Stream might be cancelled during enqueue
-          }
-        }
-      } catch (error) {
-        if (!isCancelled) {
-          console.error("Transcoding stream error:", error);
-        }
-        activeCueStreams.delete(streamId);
-        try {
-          controller.close();
-        } catch {
-          // Controller might already be closed
-        }
-      }
-    },
-    cancel() {
-      isCancelled = true;
-      activeCueStreams.delete(streamId);
-      try {
-        reader.releaseLock();
-      } catch {
-        // Locks might already be released
-      }
-      try {
-        stderrReader.releaseLock();
-      } catch {
-        // Locks might already be released
-      }
-      try {
-        process.kill();
-      } catch {
-        // 进程可能已结束
-      }
-    },
-  });
-
-  ctx.response.body = stream;
-
-  // 处理ffmpeg错误输出
-  const decoder = new TextDecoder();
-  (async () => {
-    try {
-      while (!isCancelled) {
-        const { done, value } = await stderrReader.read();
-        if (done) break;
-        if (!isCancelled) {
-          const msg = decoder.decode(value);
-          if (msg.includes("error") || msg.includes("Error")) {
-            console.error("FFmpeg error:", msg);
-          }
-        }
-      }
-    } catch {
-      // 忽略错误
-    } finally {
-      activeCueStreams.delete(streamId);
-    }
-  })();
 }
 
 /**
@@ -770,15 +737,17 @@ router.post("/api/songs/stop-stream", async (ctx) => {
   }
 
   let stopped = false;
-  for (const [id, proc] of activeCueStreams) {
+  for (const [id, proc] of activeStreams) {
     if (id.startsWith(`${songId}_`) || id.startsWith(`transcode_${songId}_`)) {
       try {
         proc.kill();
-        activeCueStreams.delete(id);
         stopped = true;
       } catch {
-        // 忽略错误
+        // 进程可能已结束
       }
+      // Reap and untrack regardless of whether kill() threw.
+      proc.status.catch(() => {});
+      activeStreams.delete(id);
     }
   }
 

@@ -38,6 +38,11 @@ export function PlayerBar() {
   const [showVolumeSlider, setShowVolumeSlider] = useState(false);
   const bitrateMenuRef = useRef<HTMLDivElement>(null);
   const volumeSliderRef = useRef<HTMLDivElement>(null);
+  // Base offset (seconds) for CUE/transcoded streams that seek by reloading the
+  // source with a ?seek= param. displayed time = seekOffset + audio.currentTime.
+  const seekOffsetRef = useRef(0);
+  // Latest-value ref so Media Session's seek handler never sees a stale closure.
+  const seekToTimeRef = useRef<(time: number) => void>(() => {});
   const {
     currentSong,
     isPlaying,
@@ -149,9 +154,12 @@ export function PlayerBar() {
       setDuration(currentSong.duration);
     }
 
+    // A fresh load always streams from the track start.
+    seekOffsetRef.current = 0;
+
     const loadAndPlay = async () => {
       try {
-        const url = await songsApi.streamUrl(currentSong.id, {
+        const url = songsApi.streamUrl(currentSong.id, {
           isCueTrack: currentSong.is_cue_track,
           bitrate: selectedBitrate || undefined,
         });
@@ -213,7 +221,9 @@ export function PlayerBar() {
     if (!audioRef.current) return;
 
     const handleTimeUpdate = () => {
-      const time = audioRef.current?.currentTime || 0;
+      // For CUE/transcoded streams the element restarts at 0 after a ?seek=
+      // reload, so add the server-side offset to get the real track position.
+      const time = seekOffsetRef.current + (audioRef.current?.currentTime || 0);
       setCurrentTime(time);
       // Update Media Session playback state for lock screen progress
       updateMediaSessionPlaybackState({
@@ -280,12 +290,7 @@ export function PlayerBar() {
       onPause: () => setIsPlaying(false),
       onPreviousTrack: playPrev,
       onNextTrack: playNext,
-      onSeekTo: (time) => {
-        if (audioRef.current) {
-          audioRef.current.currentTime = time;
-          setCurrentTime(time);
-        }
-      },
+      onSeekTo: (time) => seekToTimeRef.current(time),
     });
   }, [playNext, playPrev, setIsPlaying, setCurrentTime]);
 
@@ -296,14 +301,42 @@ export function PlayerBar() {
     }
   }, [currentSong?.id]);
 
-  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const time = parseFloat(e.target.value);
-    if (audioRef.current) {
-      // 确保拖动时间在有效范围内
-      const clampedTime = Math.max(0, Math.min(time, effectiveDuration));
-      audioRef.current.currentTime = clampedTime;
+  const seekToTime = (time: number) => {
+    const audio = audioRef.current;
+    if (!audio || !currentSong) return;
+
+    const clampedTime = Math.max(
+      0,
+      effectiveDuration ? Math.min(time, effectiveDuration) : time,
+    );
+
+    if (currentSong.is_cue_track) {
+      // CUE tracks are served via ffmpeg and cannot be byte-range seeked;
+      // reload the source telling the server to start at the seek offset.
+      seekOffsetRef.current = clampedTime;
+      audio.src = songsApi.streamUrl(currentSong.id, {
+        isCueTrack: currentSong.is_cue_track,
+        bitrate: selectedBitrate || undefined,
+        seek: clampedTime,
+      });
+      audio.load();
+      setCurrentTime(clampedTime);
+      if (isPlaying) {
+        audio.play().catch(console.error);
+      }
+    } else {
+      // Regular files support native HTTP Range seeking.
+      audio.currentTime = clampedTime;
       setCurrentTime(clampedTime);
     }
+  };
+  // Keep the ref pointed at the latest closure for Media Session callbacks.
+  useEffect(() => {
+    seekToTimeRef.current = seekToTime;
+  });
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    seekToTime(parseFloat(e.target.value));
   };
 
   const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {

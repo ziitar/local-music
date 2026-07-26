@@ -186,8 +186,8 @@ export function calculateTrackEndTimes(
     const result: (number | undefined)[] = [];
     tracks.reduceRight<number>((pre, current) => {
       let duration;
-      const timeMap = current.indexes?.filter((item) => item.number === 1)[0]
-        .time;
+      // INDEX 01 marks the track start; it may be absent in malformed CUE sheets.
+      const timeMap = current.indexes?.find((item) => item.number === 1)?.time;
       const time = timeMap
         ? parseFloat(`${timeMap.min * 60 + timeMap.sec}.${timeMap.frame}`)
         : 0;

@@ -20,7 +20,6 @@ import {
 } from "../utils/index.ts";
 import { getCueCover, getOrCreateCover, saveCoverFromData, clearCoverCache } from "../utils/coverExtractor.ts";
 import { calculateFileHash } from "../utils/hash.ts";
-import { analyzeLoudness } from "../utils/loudnessAnalyzer.ts";
 const SUPPORTED_FORMATS = [
   ".mp3",
   ".flac",
@@ -110,65 +109,72 @@ export async function parseAudioFile(
   try {
     // Try node-taglib-sharp first
     const file = await File.createFromPath(filePath);
-    const tag = file.tag;
-    const properties = file.properties;
+    try {
+      const tag = file.tag;
+      const properties = file.properties;
 
-    const bitrate = properties.audioBitrate;
-    const originalBitrate = Math.round(bitrate || 0);
+      const bitrate = properties.audioBitrate;
+      const originalBitrate = Math.round(bitrate || 0);
 
-    const quality = getQualityFromMetadata(
-      formatExt === ".flac" || formatExt === ".wav" || formatExt === ".ape",
-      (bitrate || 0) * 1000,
-      formatExt,
-    );
-
-    // Normalize metadata using cleaner utilities
-    const rawTitle = tag.title ||
-      filePath
-        .split(/[/\\]/)
-        .pop()
-        ?.replace(/\.[^.]+$/, "") ||
-      "Unknown";
-
-    // Extract all performers (array) instead of just first
-    const performers = tag.performers || [];
-    const rawArtist = performers.length > 0
-      ? performers.join(", ")
-      : (tag.firstPerformer || "Unknown Artist");
-
-    // Process artists: split by separators and clean
-    const processedArtists = processAllArtists(performers);
-
-    const rawAlbum = tag.album || "Unknown Album";
-
-    // Extract cover if available
-    let coverData: { data: Uint8Array; mimeType: string } | undefined;
-    if (tag.pictures && tag.pictures.length > 0) {
-      const cover = tag.pictures.reduce((largest, current) =>
-        current.data.length > largest.data.length ? current : largest
+      const quality = getQualityFromMetadata(
+        formatExt === ".flac" || formatExt === ".wav" || formatExt === ".ape",
+        (bitrate || 0) * 1000,
+        formatExt,
       );
-      coverData = {
-        data: new Uint8Array(cover.data),
-        mimeType: cover.mimeType || "image/jpeg",
-      };
-    }
 
-    return {
-      title: normalizeText(rawTitle),
-      artist: normalizeText(rawArtist),
-      artists: processedArtists,
-      album: normalizeText(rawAlbum),
-      duration: Math.round((properties.durationMilliseconds || 0) / 1000),
-      quality,
-      trackNo: tag.track,
-      trackTotal: tag.trackCount,
-      year: tag.year || undefined,
-      coverData,
-      fileSize: (await Deno.stat(filePath)).size,
-      format: formatExt,
-      filePath,
-      originalBitrate,
-    };
+      // Normalize metadata using cleaner utilities
+      const rawTitle = tag.title ||
+        filePath
+          .split(/[/\\]/)
+          .pop()
+          ?.replace(/\.[^.]+$/, "") ||
+        "Unknown";
+
+      // Extract all performers (array) instead of just first
+      const performers = tag.performers || [];
+      const rawArtist = performers.length > 0
+        ? performers.join(", ")
+        : (tag.firstPerformer || "Unknown Artist");
+
+      // Process artists: split by separators and clean
+      const processedArtists = processAllArtists(performers);
+
+      const rawAlbum = tag.album || "Unknown Album";
+
+      // Extract cover if available
+      let coverData: { data: Uint8Array; mimeType: string } | undefined;
+      if (tag.pictures && tag.pictures.length > 0) {
+        const cover = tag.pictures.reduce((largest, current) =>
+          current.data.length > largest.data.length ? current : largest
+        );
+        coverData = {
+          data: new Uint8Array(cover.data),
+          mimeType: cover.mimeType || "image/jpeg",
+        };
+      }
+
+      const fileSize = (await Deno.stat(filePath)).size;
+
+      return {
+        title: normalizeText(rawTitle),
+        artist: normalizeText(rawArtist),
+        artists: processedArtists,
+        album: normalizeText(rawAlbum),
+        duration: Math.round((properties.durationMilliseconds || 0) / 1000),
+        quality,
+        trackNo: tag.track,
+        trackTotal: tag.trackCount,
+        year: tag.year || undefined,
+        coverData,
+        fileSize,
+        format: formatExt,
+        filePath,
+        originalBitrate,
+      };
+    } finally {
+      // Release the native file handle to avoid leaks during large scans
+      file.dispose();
+    }
   } catch (taglibError) {
     // Fallback to music-metadata for unsupported formats
     console.log(
@@ -191,15 +197,27 @@ async function parseWithMusicMetadata(
   filePath: string,
   formatExt: string,
 ): Promise<SongMetadata | null> {
+  const { size } = await Deno.stat(filePath);
   const file = await Deno.open(filePath, { read: true });
-  const stats = await file.stat();
-  const fileBuffer = new Uint8Array(stats.size);
-  await file.read(fileBuffer);
-  file.close();
 
-  const metadata = await musicMetadata.parseBuffer(fileBuffer, {
-    mimeType: getMimeType(formatExt),
-  });
+  // Stream the file into music-metadata instead of buffering the whole file in
+  // RAM. `file.readable` transfers ownership of the fd; accessing it means the
+  // stream closes the descriptor when fully read or cancelled.
+  let metadata: musicMetadata.IAudioMetadata;
+  try {
+    metadata = await musicMetadata.parseWebStream(
+      file.readable,
+      { mimeType: getMimeType(formatExt), size },
+    );
+  } finally {
+    // If parseWebStream drained the stream the fd is already closed; guard the
+    // double close so we still release it when parsing bailed out early.
+    try {
+      file.close();
+    } catch {
+      // Already closed by the readable stream.
+    }
+  }
 
   const bitrate = metadata.format.bitrate || 0;
   const originalBitrate = Math.round(bitrate / 1000);
@@ -251,7 +269,7 @@ async function parseWithMusicMetadata(
     trackTotal: metadata.common.track?.of ?? undefined,
     year: metadata.common.year,
     coverData,
-    fileSize: stats.size,
+    fileSize: size,
     format: formatExt,
     filePath,
     originalBitrate,
@@ -282,7 +300,11 @@ function getMimeType(formatExt: string): string | undefined {
 export async function getAudioDuration(filePath: string): Promise<number> {
   try {
     const file = await File.createFromPath(filePath);
-    return Math.round((file.properties.durationMilliseconds || 0) / 1000);
+    try {
+      return Math.round((file.properties.durationMilliseconds || 0) / 1000);
+    } finally {
+      file.dispose();
+    }
   } catch (error) {
     console.error(`Error getting duration for ${filePath}:`, error);
     return 0;
@@ -579,7 +601,9 @@ export async function parseCueTracks(
             console.error(
               `Audio file not found for CUE: ${cueFilePath}, expected: ${audioFilePath}`,
             );
-            return [];
+            // Skip only this unresolved FILE entry — other files in the same
+            // CUE sheet may still resolve.
+            continue;
           }
         }
 
@@ -603,30 +627,34 @@ export async function parseCueTracks(
 
         try {
           const audioFile = await File.createFromPath(finalAudioPath);
-          const bitrate = audioFile.properties.audioBitrate;
-          originalBitrate = Math.round(bitrate || 0);
-          const formatExt = extname(finalAudioPath).toLowerCase();
-          quality = getQualityFromMetadata(
-            true,
-            (bitrate || 0) * 1000,
-            formatExt,
-          );
-
-          // Extract cover in single pass
-          const tag = audioFile.tag;
-          if (tag.pictures && tag.pictures.length > 0) {
-            const cover = tag.pictures.reduce((largest, current) =>
-              current.data.length > largest.data.length ? current : largest
+          try {
+            const bitrate = audioFile.properties.audioBitrate;
+            originalBitrate = Math.round(bitrate || 0);
+            const formatExt = extname(finalAudioPath).toLowerCase();
+            quality = getQualityFromMetadata(
+              true,
+              (bitrate || 0) * 1000,
+              formatExt,
             );
-            coverData = {
-              data: new Uint8Array(cover.data),
-              mimeType: cover.mimeType || "image/jpeg",
-            };
-          }
 
-          // Extract track total and year from audio file metadata
-          trackTotal = tag.trackCount;
-          year = tag.year || undefined;
+            // Extract cover in single pass
+            const tag = audioFile.tag;
+            if (tag.pictures && tag.pictures.length > 0) {
+              const cover = tag.pictures.reduce((largest, current) =>
+                current.data.length > largest.data.length ? current : largest
+              );
+              coverData = {
+                data: new Uint8Array(cover.data),
+                mimeType: cover.mimeType || "image/jpeg",
+              };
+            }
+
+            // Extract track total and year from audio file metadata
+            trackTotal = tag.trackCount;
+            year = tag.year || undefined;
+          } finally {
+            audioFile.dispose();
+          }
         } catch (error) {
           console.warn(`Could not get quality for ${finalAudioPath}:`, error);
         }
@@ -634,9 +662,10 @@ export async function parseCueTracks(
           // 为每个track创建虚拟单曲记录
           for (let i = 0; i < file.tracks.length; i++) {
             const track = file.tracks[i];
-            const timeMap = track.indexes?.filter(
+            // INDEX 01 marks the track start; guard against sheets that omit it.
+            const timeMap = track.indexes?.find(
               (item) => item.number === 1,
-            )[0].time;
+            )?.time;
             const time = timeMap
               ? parseFloat(`${timeMap.min * 60 + timeMap.sec}.${timeMap.frame}`)
               : 0;
@@ -839,33 +868,10 @@ export async function insertSong(metadata: SongMetadata): Promise<boolean> {
       RETURNING id
     `;
 
-    // Link artists to song via junction table
-    // Analyze loudness for the inserted song (non-blocking, best-effort)
-    if (result.length > 0) {
-      const songId = result[0].id;
-      // Use the actual audio file path (for CUE tracks, use the source file)
-      const audioFilePath = metadata.isCueTrack
-        ? metadata.filePath.split("#track-")[0]
-        : metadata.filePath;
-      try {
-        const loudness = await analyzeLoudness(audioFilePath);
-        if (loudness) {
-          await sql`
-            UPDATE songs
-            SET integrated_loudness = ${loudness.integratedLoudness},
-                true_peak = ${loudness.truePeak}
-            WHERE id = ${songId}
-          `;
-          console.log(
-            `Loudness for "${metadata.title}": ${loudness.integratedLoudness} LUFS, ${loudness.truePeak} dBTP`,
-          );
-        }
-      } catch (err) {
-        // Don't fail the insert if loudness analysis fails
-        console.warn(`Loudness analysis failed for "${metadata.title}":`, err);
-      }
-    }
-
+    // Link artists to song via junction table.
+    // Loudness (EBU R128) is intentionally NOT analyzed here — it spawns an
+    // ffmpeg pass per song and would serialize the whole scan. It is computed
+    // in the background via POST /api/songs/analyze-loudness instead.
     if (result.length > 0 && artists.length > 0) {
       await linkSongArtists(result[0].id, artists);
     }
@@ -887,7 +893,12 @@ const MAX_CONCURRENT_FILES = 2;
 const BATCH_SIZE = 50; // Process files in batches
 
 /**
- * Process items in batches with limited concurrency using a simple semaphore approach
+ * Process items in batches with a bounded worker pool.
+ *
+ * Each batch runs `concurrency` workers that pull items off a shared cursor
+ * until the batch is drained, keeping at most `concurrency` tasks in flight.
+ * A short pause between batches gives the runtime a chance to reclaim memory
+ * (large audio buffers, native taglib handles) before the next wave.
  */
 async function processInBatches<T, R>(
   items: T[],
@@ -898,46 +909,30 @@ async function processInBatches<T, R>(
   const results: R[] = [];
   const errors: Array<{ item: T; error: Error }> = [];
   const totalBatches = Math.ceil(items.length / batchSize);
+  const workerCount = Math.max(1, concurrency);
 
   for (let i = 0; i < items.length; i += batchSize) {
     const batch = items.slice(i, i + batchSize);
     const batchNum = Math.floor(i / batchSize) + 1;
-    console.log(`Processing batch ${batchNum}/${totalBatches} (${batch.length} items)`);
+    console.log(
+      `Processing batch ${batchNum}/${totalBatches} (${batch.length} items)`,
+    );
 
-    // Process items sequentially within batch, but with concurrency limit
-    const activePromises: Promise<void>[] = [];
-
-    for (const item of batch) {
-      // Wait if we've reached concurrency limit
-      if (activePromises.length >= concurrency) {
-        await Promise.race(activePromises);
-      }
-
-      // Remove completed promises
-      const stillActive: Promise<void>[] = [];
-      for (const p of activePromises) {
-        const done = await Promise.race([p.then(() => true, () => true), Promise.resolve(false)]);
-        if (!done) {
-          stillActive.push(p);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < batch.length) {
+        const item = batch[cursor++];
+        try {
+          results.push(await processor(item));
+        } catch (error) {
+          errors.push({ item, error: error as Error });
         }
       }
-      activePromises.length = 0;
-      activePromises.push(...stillActive);
+    };
 
-      // Start new task
-      const taskPromise = processor(item)
-        .then((result) => {
-          results.push(result);
-        })
-        .catch((error) => {
-          errors.push({ item, error });
-        });
-
-      activePromises.push(taskPromise);
-    }
-
-    // Wait for all remaining tasks in batch to complete
-    await Promise.allSettled(activePromises);
+    await Promise.all(
+      Array.from({ length: Math.min(workerCount, batch.length) }, () => worker()),
+    );
 
     // Small delay between batches to allow garbage collection
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -982,9 +977,6 @@ export async function scanMusicFiles(
     clearCoverCache();
 
     const { audioFiles, cueFiles } = await scanDirectory(sourcePath, excludeList);
-    console.log(
-      `Found ${audioFiles.length} audio files, ${cueFiles.length} CUE files`,
-    );
 
     let added = 0;
     let scanned = 0;
