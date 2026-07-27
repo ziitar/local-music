@@ -5,6 +5,7 @@ type EnergyBand = 'bass' | 'mid' | 'treble';
 
 interface RibbonConfig {
   color: readonly [number, number, number];
+  fillColor: readonly [number, number, number];
   center: number;
   spread: number;
   maxHeight: number;
@@ -29,11 +30,13 @@ export interface VisualizerState {
   previousBass: number;
   beatPulse: number;
   spectrum: Float32Array;
+  spectrumScratch: Float32Array;
 }
 
 const RIBBONS: readonly RibbonConfig[] = [
   {
     color: [30, 105, 255],
+    fillColor: [82, 112, 255],
     center: 0.38,
     spread: 0.31,
     maxHeight: 0.32,
@@ -45,10 +48,11 @@ const RIBBONS: readonly RibbonConfig[] = [
     detail: 1.8,
     lowerScale: 0.48,
     beatBoost: 0.95,
-    fillAlpha: 0.072,
+    fillAlpha: 0.13,
   },
   {
     color: [0, 226, 255],
+    fillColor: [55, 218, 232],
     center: 0.53,
     spread: 0.27,
     maxHeight: 0.27,
@@ -60,10 +64,11 @@ const RIBBONS: readonly RibbonConfig[] = [
     detail: 2.4,
     lowerScale: 0.7,
     beatBoost: 0.55,
-    fillAlpha: 0.066,
+    fillAlpha: 0.12,
   },
   {
     color: [35, 255, 218],
+    fillColor: [74, 238, 194],
     center: 0.62,
     spread: 0.2,
     maxHeight: 0.25,
@@ -75,10 +80,11 @@ const RIBBONS: readonly RibbonConfig[] = [
     detail: 2.9,
     lowerScale: 0.82,
     beatBoost: 0.42,
-    fillAlpha: 0.058,
+    fillAlpha: 0.105,
   },
   {
     color: [126, 77, 255],
+    fillColor: [169, 91, 245],
     center: 0.43,
     spread: 0.24,
     maxHeight: 0.22,
@@ -90,10 +96,11 @@ const RIBBONS: readonly RibbonConfig[] = [
     detail: 3.3,
     lowerScale: 0.92,
     beatBoost: 0.38,
-    fillAlpha: 0.062,
+    fillAlpha: 0.115,
   },
   {
     color: [242, 67, 210],
+    fillColor: [255, 101, 174],
     center: 0.35,
     spread: 0.22,
     maxHeight: 0.18,
@@ -105,10 +112,11 @@ const RIBBONS: readonly RibbonConfig[] = [
     detail: 4.1,
     lowerScale: 1.08,
     beatBoost: 0.3,
-    fillAlpha: 0.055,
+    fillAlpha: 0.1,
   },
   {
     color: [255, 65, 105],
+    fillColor: [255, 112, 82],
     center: 0.72,
     spread: 0.19,
     maxHeight: 0.17,
@@ -120,10 +128,11 @@ const RIBBONS: readonly RibbonConfig[] = [
     detail: 4.7,
     lowerScale: 0.6,
     beatBoost: 0.26,
-    fillAlpha: 0.052,
+    fillAlpha: 0.095,
   },
   {
     color: [255, 205, 58],
+    fillColor: [255, 174, 74],
     center: 0.8,
     spread: 0.17,
     maxHeight: 0.1,
@@ -135,7 +144,7 @@ const RIBBONS: readonly RibbonConfig[] = [
     detail: 5.2,
     lowerScale: 0.42,
     beatBoost: 0.24,
-    fillAlpha: 0.047,
+    fillAlpha: 0.085,
   },
 ];
 
@@ -150,6 +159,7 @@ export function createVisualizerState(): VisualizerState {
     previousBass: 0,
     beatPulse: 0,
     spectrum: new Float32Array(SPECTRUM_POINT_COUNT),
+    spectrumScratch: new Float32Array(SPECTRUM_POINT_COUNT),
   };
 }
 
@@ -221,8 +231,28 @@ function updateAnalysis(
       ? spectrumAttack
       : spectrumRelease;
 
-    state.spectrum[index] +=
+    state.spectrumScratch[index] = currentValue +
       (noiseGatedValue - currentValue) * smoothing;
+  }
+
+  for (let index = 0; index < state.spectrum.length; index += 1) {
+    const twoBefore = state.spectrumScratch[Math.max(0, index - 2)];
+    const oneBefore = state.spectrumScratch[Math.max(0, index - 1)];
+    const current = state.spectrumScratch[index];
+    const oneAfter = state.spectrumScratch[
+      Math.min(state.spectrum.length - 1, index + 1)
+    ];
+    const twoAfter = state.spectrumScratch[
+      Math.min(state.spectrum.length - 1, index + 2)
+    ];
+
+    state.spectrum[index] = (
+      twoBefore +
+      oneBefore * 2 +
+      current * 3 +
+      oneAfter * 2 +
+      twoAfter
+    ) / 9;
   }
 
   const bassTarget = bandRms(frequencyData, 1, 6);
@@ -335,9 +365,9 @@ function ribbonOffset(
       0.09;
   const waveform = sampleWaveform(waveformData, position, lower);
   const carrier = clamp(
-    0.78 + movement * direction + waveform * (0.07 + state.treble * 0.05),
-    0.46,
-    1.18,
+    0.82 + movement * direction + waveform * (0.018 + state.treble * 0.012),
+    0.52,
+    1.16,
   );
   const signalStrength = 0.14 + spectrumValue * 0.94 + energy * 0.34;
   const beatScale = 1 + state.beatPulse * config.beatBoost;
@@ -350,6 +380,75 @@ function ribbonOffset(
     carrier *
     beatScale *
     sideScale;
+}
+
+function traceRibbonEdge(
+  ctx: CanvasRenderingContext2D,
+  config: RibbonConfig,
+  width: number,
+  height: number,
+  centerY: number,
+  state: VisualizerState,
+  waveformData: Uint8Array,
+  lower: boolean,
+  scale: number,
+  variant: number,
+  pixelRatio: number,
+): void {
+  const start = Math.max(0, config.center - config.spread);
+  const end = Math.min(1, config.center + config.spread);
+  const segments = clamp(
+    Math.round((end - start) * width / (6 * pixelRatio)),
+    56,
+    150,
+  );
+
+  let position = start;
+  let previousX = position * width;
+  let previousY = centerY + (
+    lower
+      ? ribbonOffset(
+        config,
+        position,
+        height,
+        state,
+        waveformData,
+        lower,
+        variant,
+      ) * scale
+      : -ribbonOffset(
+        config,
+        position,
+        height,
+        state,
+        waveformData,
+        lower,
+        variant,
+      ) * scale
+  );
+  ctx.moveTo(previousX, previousY);
+
+  for (let index = 1; index <= segments; index += 1) {
+    position = start + (end - start) * (index / segments);
+    const offset = ribbonOffset(
+      config,
+      position,
+      height,
+      state,
+      waveformData,
+      lower,
+      variant,
+    ) * scale;
+    const x = position * width;
+    const y = centerY + (lower ? offset : -offset);
+    const middleX = (previousX + x) * 0.5;
+    const middleY = (previousY + y) * 0.5;
+
+    ctx.quadraticCurveTo(previousX, previousY, middleX, middleY);
+    previousX = x;
+    previousY = y;
+  }
+  ctx.lineTo(previousX, previousY);
 }
 
 function drawRibbonEdge(
@@ -366,40 +465,162 @@ function drawRibbonEdge(
   alpha: number,
   pixelRatio: number,
 ): void {
-  const start = Math.max(0, config.center - config.spread);
-  const end = Math.min(1, config.center + config.spread);
-  const segments = clamp(
-    Math.round((end - start) * width / (6 * pixelRatio)),
-    56,
-    150,
-  );
-
   ctx.beginPath();
-  for (let index = 0; index <= segments; index += 1) {
-    const position = start + (end - start) * (index / segments);
-    const offset = ribbonOffset(
-      config,
-      position,
-      height,
-      state,
-      waveformData,
-      lower,
-      variant,
-    ) * scale;
-    const y = centerY + (lower ? offset : -offset);
-    if (index === 0) {
-      ctx.moveTo(position * width, y);
-    } else {
-      ctx.lineTo(position * width, y);
-    }
-  }
-
+  traceRibbonEdge(
+    ctx,
+    config,
+    width,
+    height,
+    centerY,
+    state,
+    waveformData,
+    lower,
+    scale,
+    variant,
+    pixelRatio,
+  );
   ctx.strokeStyle = rgba(config.color, alpha);
-  ctx.lineWidth = (scale === 1 ? 1.05 : 0.52) * pixelRatio;
-  ctx.shadowColor = rgba(config.color, 0.62);
-  ctx.shadowBlur = (scale === 1 ? 11 + state.beatPulse * 13 : 4) *
+  ctx.lineWidth = (scale === 1 ? 1.15 : 0.48) * pixelRatio;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = rgba(config.color, 0.5);
+  ctx.shadowBlur = (scale === 1 ? 7 + state.beatPulse * 7 : 2.5) *
     pixelRatio;
   ctx.stroke();
+}
+
+function drawGauzeTexture(
+  ctx: CanvasRenderingContext2D,
+  config: RibbonConfig,
+  width: number,
+  height: number,
+  centerY: number,
+  lower: boolean,
+  pixelRatio: number,
+): void {
+  const start = Math.max(0, config.center - config.spread);
+  const end = Math.min(1, config.center + config.spread);
+  const startX = start * width;
+  const endX = end * width;
+  const extent = height * config.maxHeight * (lower ? config.lowerScale : 1);
+  const direction = lower ? 1 : -1;
+  const threadGap = 20 * pixelRatio;
+
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = 0.42 * pixelRatio;
+  ctx.strokeStyle = rgba(config.fillColor, 0.04);
+  for (
+    let x = startX - extent * 0.35;
+    x <= endX + extent * 0.35;
+    x += threadGap
+  ) {
+    ctx.beginPath();
+    ctx.moveTo(x, centerY);
+    ctx.lineTo(x + extent * 0.34, centerY + direction * extent);
+    ctx.stroke();
+  }
+
+  ctx.lineWidth = 0.34 * pixelRatio;
+  ctx.strokeStyle = rgba(config.fillColor, 0.022);
+  for (
+    let x = startX;
+    x <= endX + extent * 0.35;
+    x += threadGap * 2.15
+  ) {
+    ctx.beginPath();
+    ctx.moveTo(x, centerY);
+    ctx.lineTo(x - extent * 0.28, centerY + direction * extent);
+    ctx.stroke();
+  }
+}
+
+function drawRibbonVeil(
+  ctx: CanvasRenderingContext2D,
+  config: RibbonConfig,
+  width: number,
+  height: number,
+  centerY: number,
+  state: VisualizerState,
+  waveformData: Uint8Array,
+  lower: boolean,
+  pixelRatio: number,
+): void {
+  const start = Math.max(0, config.center - config.spread);
+  const end = Math.min(1, config.center + config.spread);
+
+  ctx.beginPath();
+  traceRibbonEdge(
+    ctx,
+    config,
+    width,
+    height,
+    centerY,
+    state,
+    waveformData,
+    lower,
+    1,
+    0,
+    pixelRatio,
+  );
+  ctx.lineTo(end * width, centerY);
+  ctx.lineTo(start * width, centerY);
+  ctx.closePath();
+
+  const horizontalVeil = ctx.createLinearGradient(
+    start * width,
+    centerY,
+    end * width,
+    centerY,
+  );
+  horizontalVeil.addColorStop(0, rgba(config.fillColor, 0));
+  horizontalVeil.addColorStop(
+    0.17,
+    rgba(config.fillColor, config.fillAlpha * 0.42),
+  );
+  horizontalVeil.addColorStop(
+    0.5,
+    rgba(config.fillColor, config.fillAlpha * 0.62),
+  );
+  horizontalVeil.addColorStop(
+    0.83,
+    rgba(config.fillColor, config.fillAlpha * 0.42),
+  );
+  horizontalVeil.addColorStop(1, rgba(config.fillColor, 0));
+  ctx.fillStyle = horizontalVeil;
+  ctx.shadowBlur = 0;
+  ctx.fill();
+
+  const extent = height * config.maxHeight * (lower ? config.lowerScale : 1);
+  const verticalVeil = ctx.createLinearGradient(
+    0,
+    lower ? centerY : centerY - extent,
+    0,
+    lower ? centerY + extent : centerY,
+  );
+  if (lower) {
+    verticalVeil.addColorStop(0, rgba(config.fillColor, config.fillAlpha * 0.06));
+    verticalVeil.addColorStop(0.48, rgba(config.fillColor, config.fillAlpha * 0.42));
+    verticalVeil.addColorStop(1, rgba(config.fillColor, config.fillAlpha * 0.8));
+  } else {
+    verticalVeil.addColorStop(0, rgba(config.fillColor, config.fillAlpha * 0.8));
+    verticalVeil.addColorStop(0.52, rgba(config.fillColor, config.fillAlpha * 0.42));
+    verticalVeil.addColorStop(1, rgba(config.fillColor, config.fillAlpha * 0.06));
+  }
+  ctx.fillStyle = verticalVeil;
+  ctx.fill();
+
+  ctx.save();
+  ctx.clip();
+  drawGauzeTexture(
+    ctx,
+    config,
+    width,
+    height,
+    centerY,
+    lower,
+    pixelRatio,
+  );
+  ctx.restore();
 }
 
 function drawRibbon(
@@ -412,64 +633,28 @@ function drawRibbon(
   waveformData: Uint8Array,
   pixelRatio: number,
 ): void {
-  const start = Math.max(0, config.center - config.spread);
-  const end = Math.min(1, config.center + config.spread);
-  const segments = clamp(
-    Math.round((end - start) * width / (6 * pixelRatio)),
-    56,
-    150,
-  );
-
-  ctx.beginPath();
-  for (let index = 0; index <= segments; index += 1) {
-    const position = start + (end - start) * (index / segments);
-    const offset = ribbonOffset(
-      config,
-      position,
-      height,
-      state,
-      waveformData,
-      false,
-      0,
-    );
-    const y = centerY - offset;
-    if (index === 0) {
-      ctx.moveTo(position * width, y);
-    } else {
-      ctx.lineTo(position * width, y);
-    }
-  }
-
-  for (let index = segments; index >= 0; index -= 1) {
-    const position = start + (end - start) * (index / segments);
-    const offset = ribbonOffset(
-      config,
-      position,
-      height,
-      state,
-      waveformData,
-      true,
-      0,
-    );
-    ctx.lineTo(position * width, centerY + offset);
-  }
-  ctx.closePath();
-
-  const fillGradient = ctx.createLinearGradient(
-    start * width,
+  drawRibbonVeil(
+    ctx,
+    config,
+    width,
+    height,
     centerY,
-    end * width,
-    centerY,
+    state,
+    waveformData,
+    false,
+    pixelRatio,
   );
-  fillGradient.addColorStop(0, rgba(config.color, 0));
-  fillGradient.addColorStop(0.18, rgba(config.color, config.fillAlpha * 0.55));
-  fillGradient.addColorStop(0.5, rgba(config.color, config.fillAlpha));
-  fillGradient.addColorStop(0.82, rgba(config.color, config.fillAlpha * 0.55));
-  fillGradient.addColorStop(1, rgba(config.color, 0));
-  ctx.fillStyle = fillGradient;
-  ctx.shadowColor = rgba(config.color, 0.5);
-  ctx.shadowBlur = (18 + state.beatPulse * 22) * pixelRatio;
-  ctx.fill();
+  drawRibbonVeil(
+    ctx,
+    config,
+    width,
+    height,
+    centerY,
+    state,
+    waveformData,
+    true,
+    pixelRatio,
+  );
 
   drawRibbonEdge(
     ctx,
@@ -482,7 +667,7 @@ function drawRibbon(
     false,
     1,
     0,
-    0.78,
+    0.86,
     pixelRatio,
   );
   drawRibbonEdge(
@@ -496,12 +681,12 @@ function drawRibbon(
     true,
     1,
     0,
-    0.56,
+    0.72,
     pixelRatio,
   );
 
   for (let thread = 1; thread <= 2; thread += 1) {
-    const scale = 1 - thread * 0.22;
+    const scale = 1 - thread * 0.24;
     drawRibbonEdge(
       ctx,
       config,
@@ -513,7 +698,7 @@ function drawRibbon(
       false,
       scale,
       thread,
-      0.21,
+      0.19,
       pixelRatio,
     );
     drawRibbonEdge(
@@ -527,141 +712,35 @@ function drawRibbon(
       true,
       scale,
       -thread,
-      0.15,
+      0.16,
       pixelRatio,
     );
   }
 }
 
-function drawBackdrop(
+function drawBaseline(
   ctx: CanvasRenderingContext2D,
   width: number,
-  height: number,
   centerY: number,
-  state: VisualizerState,
   pixelRatio: number,
 ): void {
-  const backdrop = ctx.createRadialGradient(
-    width * 0.5,
-    centerY,
-    0,
-    width * 0.5,
-    centerY,
-    Math.max(width, height) * 0.72,
-  );
-  backdrop.addColorStop(
-    0,
-    `rgba(10, 35, 62, ${0.28 + state.beatPulse * 0.12})`,
-  );
-  backdrop.addColorStop(0.42, 'rgba(5, 17, 36, 0.48)');
-  backdrop.addColorStop(1, 'rgba(2, 5, 15, 0.96)');
-  ctx.fillStyle = backdrop;
-  ctx.fillRect(0, 0, width, height);
-
-  ctx.strokeStyle = 'rgba(102, 214, 255, 0.035)';
-  ctx.lineWidth = pixelRatio * 0.5;
-  const gridGap = Math.max(28 * pixelRatio, height / 8);
-  for (let y = centerY % gridGap; y < height; y += gridGap) {
-    ctx.beginPath();
-    ctx.moveTo(0, Math.round(y) + 0.5);
-    ctx.lineTo(width, Math.round(y) + 0.5);
-    ctx.stroke();
-  }
-
-  const vignette = ctx.createRadialGradient(
-    width * 0.5,
-    centerY,
-    Math.min(width, height) * 0.2,
-    width * 0.5,
-    centerY,
-    Math.max(width, height) * 0.72,
-  );
-  vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vignette.addColorStop(1, 'rgba(0, 0, 0, 0.48)');
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, width, height);
-}
-
-function drawCoreGlow(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  centerY: number,
-  state: VisualizerState,
-  pixelRatio: number,
-): void {
-  const bloomRadius = Math.min(width, height) *
-    (0.08 + state.beatPulse * 0.16);
-  const bloom = ctx.createRadialGradient(
-    width * 0.51,
-    centerY,
-    0,
-    width * 0.51,
-    centerY,
-    bloomRadius,
-  );
-  bloom.addColorStop(
-    0,
-    `rgba(211, 250, 255, ${0.12 + state.beatPulse * 0.5})`,
-  );
-  bloom.addColorStop(
-    0.24,
-    `rgba(35, 226, 255, ${0.08 + state.beatPulse * 0.2})`,
-  );
-  bloom.addColorStop(1, 'rgba(25, 134, 255, 0)');
-  ctx.fillStyle = bloom;
-  ctx.fillRect(
-    width * 0.51 - bloomRadius,
-    centerY - bloomRadius,
-    bloomRadius * 2,
-    bloomRadius * 2,
-  );
-
   const baseline = ctx.createLinearGradient(0, centerY, width, centerY);
   baseline.addColorStop(0, 'rgba(43, 142, 255, 0)');
-  baseline.addColorStop(0.13, 'rgba(43, 142, 255, 0.36)');
-  baseline.addColorStop(0.34, 'rgba(89, 233, 255, 0.88)');
-  baseline.addColorStop(0.53, 'rgba(246, 252, 255, 0.96)');
-  baseline.addColorStop(0.7, 'rgba(255, 85, 171, 0.78)');
-  baseline.addColorStop(0.88, 'rgba(255, 220, 71, 0.54)');
+  baseline.addColorStop(0.13, 'rgba(43, 142, 255, 0.25)');
+  baseline.addColorStop(0.34, 'rgba(74, 218, 238, 0.56)');
+  baseline.addColorStop(0.53, 'rgba(164, 91, 236, 0.58)');
+  baseline.addColorStop(0.7, 'rgba(255, 104, 165, 0.52)');
+  baseline.addColorStop(0.88, 'rgba(255, 190, 73, 0.38)');
   baseline.addColorStop(1, 'rgba(255, 220, 71, 0)');
   ctx.beginPath();
   ctx.moveTo(width * 0.05, centerY);
   ctx.lineTo(width * 0.95, centerY);
   ctx.strokeStyle = baseline;
-  ctx.lineWidth = (0.8 + state.beatPulse * 1.6) * pixelRatio;
-  ctx.shadowColor = 'rgba(106, 239, 255, 0.9)';
-  ctx.shadowBlur = (8 + state.beatPulse * 24) * pixelRatio;
+  ctx.lineWidth = 0.72 * pixelRatio;
+  ctx.lineCap = 'round';
+  ctx.shadowColor = 'rgba(115, 205, 238, 0.36)';
+  ctx.shadowBlur = 3.5 * pixelRatio;
   ctx.stroke();
-}
-
-function drawBeatSparks(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  centerY: number,
-  state: VisualizerState,
-  pixelRatio: number,
-): void {
-  if (state.beatPulse < 0.025) return;
-
-  for (let index = 0; index < 18; index += 1) {
-    const seed = ((index * 47) % 101) / 101;
-    const direction = index % 2 === 0 ? -1 : 1;
-    const drift = Math.sin(state.time * (0.7 + seed) + index) * 0.008;
-    const x = width * clamp(0.12 + seed * 0.76 + drift, 0.06, 0.94);
-    const travel = (5 + seed * 24) * state.beatPulse * pixelRatio;
-    const y = centerY + direction * travel;
-    const radius = (0.45 + seed * 0.85) * pixelRatio;
-
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, TWO_PI);
-    ctx.fillStyle = index % 3 === 0
-      ? `rgba(255, 86, 190, ${state.beatPulse * 0.58})`
-      : `rgba(98, 232, 255, ${state.beatPulse * 0.52})`;
-    ctx.shadowColor = ctx.fillStyle;
-    ctx.shadowBlur = 8 * pixelRatio;
-    ctx.fill();
-  }
 }
 
 export function drawSciFiVisualizer(
@@ -689,11 +768,10 @@ export function drawSciFiVisualizer(
 
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
   ctx.clearRect(0, 0, width, height);
-  drawBackdrop(ctx, width, height, centerY, state, pixelRatio);
 
   ctx.globalCompositeOperation = 'lighter';
-  drawCoreGlow(ctx, width, height, centerY, state, pixelRatio);
   for (const ribbon of RIBBONS) {
     drawRibbon(
       ctx,
@@ -706,8 +784,7 @@ export function drawSciFiVisualizer(
       pixelRatio,
     );
   }
-  drawCoreGlow(ctx, width, height, centerY, state, pixelRatio);
-  drawBeatSparks(ctx, width, centerY, state, pixelRatio);
+  drawBaseline(ctx, width, centerY, pixelRatio);
 
   ctx.globalCompositeOperation = 'source-over';
   ctx.restore();

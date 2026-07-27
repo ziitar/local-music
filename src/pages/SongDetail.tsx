@@ -312,7 +312,7 @@ export function SongDetailPage() {
                 )}
             </div>
           ) : (
-            <div className="h-full flex items-center justify-center overflow-hidden rounded-2xl border border-cyan-300/10 bg-[#02050f] shadow-[inset_0_0_80px_rgba(20,60,100,0.18)]">
+            <div className="h-full flex items-center justify-center overflow-hidden">
               {analyser
                 ? (
                   <canvas
