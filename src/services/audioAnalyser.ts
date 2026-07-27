@@ -86,7 +86,9 @@ function init(audioElement: HTMLAudioElement): void {
   // Create analyser node
   analyserNode = audioCtx.createAnalyser();
   analyserNode.fftSize = 512;
-  analyserNode.smoothingTimeConstant = 0.8;
+  // Keep transients visible; the renderer applies its own attack/release
+  // smoothing so kick drums remain responsive without making curves jitter.
+  analyserNode.smoothingTimeConstant = 0.65;
 
   // Create loudness gain node (default 1.0 = no adjustment)
   loudnessGainNode = audioCtx.createGain();

@@ -150,16 +150,23 @@ export function SongDetailPage() {
     const frequencyData = new Uint8Array(analyser.frequencyBinCount);
     const waveformData = new Uint8Array(analyser.fftSize);
 
-    const draw = () => {
+    const draw = (timestamp: number) => {
       animationRef.current = requestAnimationFrame(draw);
 
       analyser.getByteFrequencyData(frequencyData);
       analyser.getByteTimeDomainData(waveformData);
 
-      drawSciFiVisualizer(ctx, canvas, frequencyData, waveformData, visualizerStateRef.current);
+      drawSciFiVisualizer(
+        ctx,
+        canvas,
+        frequencyData,
+        waveformData,
+        visualizerStateRef.current,
+        timestamp,
+      );
     };
 
-    draw();
+    animationRef.current = requestAnimationFrame(draw);
 
     return () => {
       cancelAnimationFrame(animationRef.current);
@@ -170,17 +177,26 @@ export function SongDetailPage() {
   useEffect(() => {
     if (activeTab !== 'visualizer') return;
 
+    const canvas = canvasRef.current;
+    const parent = canvas?.parentElement;
+    if (!canvas || !parent) return;
+
     const resizeCanvas = () => {
-      if (canvasRef.current && canvasRef.current.parentElement) {
-        const parent = canvasRef.current.parentElement;
-        canvasRef.current.width = parent.clientWidth;
-        canvasRef.current.height = parent.clientHeight;
+      const bounds = parent.getBoundingClientRect();
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const width = Math.max(1, Math.round(bounds.width * pixelRatio));
+      const height = Math.max(1, Math.round(bounds.height * pixelRatio));
+
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
       }
     };
 
     resizeCanvas();
-    window.addEventListener('resize', resizeCanvas);
-    return () => window.removeEventListener('resize', resizeCanvas);
+    const resizeObserver = new ResizeObserver(resizeCanvas);
+    resizeObserver.observe(parent);
+    return () => resizeObserver.disconnect();
   }, [activeTab]);
 
   if (isLoading) {
@@ -296,10 +312,15 @@ export function SongDetailPage() {
                 )}
             </div>
           ) : (
-            <div className="h-full flex items-center justify-center">
+            <div className="h-full flex items-center justify-center overflow-hidden rounded-2xl border border-cyan-300/10 bg-[#02050f] shadow-[inset_0_0_80px_rgba(20,60,100,0.18)]">
               {analyser
                 ? (
-                  <canvas ref={canvasRef} className="w-full h-full" />
+                  <canvas
+                    ref={canvasRef}
+                    className="block h-full w-full"
+                    role="img"
+                    aria-label="随音乐节奏变化的霓虹频谱可视化"
+                  />
                 )
                 : (
                   <div className="flex items-center justify-center h-full">
