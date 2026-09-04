@@ -36,3 +36,6 @@ android/build
 # Claude local settings (environment-specific)
 .claude/settings.local.json
 .claude/rules/
+
+# Local tool configuration (may contain credentials)
+opencode.json
