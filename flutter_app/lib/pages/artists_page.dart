@@ -36,6 +36,32 @@ class ArtistsPage extends ConsumerWidget {
             onTap: () => context.push('/artists/${artist.id}'),
           );
         },
+        wideGridItemBuilder: (context, artist, index) {
+          return Material(
+            color: colors.surfaceVariant,
+            borderRadius: BorderRadius.circular(12),
+            child: ListTile(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              leading: CircleAvatar(
+                backgroundColor: colors.primary.withValues(alpha: 0.16),
+                child: Text(
+                  artist.name.isNotEmpty ? artist.name[0] : '?',
+                  style: TextStyle(color: colors.primary),
+                ),
+              ),
+              title: Text(
+                artist.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text('${artist.songCount ?? 0} 首歌曲'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push('/artists/${artist.id}'),
+            ),
+          );
+        },
         showSearch: true,
         searchHint: '搜索歌手...',
         keyExtractor: (artist) => artist.id.toString(),

@@ -40,6 +40,24 @@ class LibraryPage extends ConsumerWidget {
             },
           );
         },
+        wideGridItemBuilder: (context, song, index) {
+          return SongListTile(
+            title: song.title,
+            artist: song.artist,
+            duration: song.duration,
+            asCard: true,
+            onTap: () {
+              ref.read(playerProvider.notifier).playSong(
+                    song,
+                    queue: [],
+                    index: index,
+                  );
+            },
+            onLongPress: () {
+              AddToPlaylistSheet.show(context, ref, songId: song.id);
+            },
+          );
+        },
         showSearch: true,
         searchHint: '搜索歌曲...',
         keyExtractor: (song) => song.id.toString(),

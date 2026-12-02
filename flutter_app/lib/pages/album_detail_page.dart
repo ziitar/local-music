@@ -6,6 +6,7 @@ import '../providers/player_provider.dart';
 import '../providers/providers.dart';
 import '../widgets/common/add_to_playlist_sheet.dart';
 import '../widgets/common/cover_image.dart';
+import '../widgets/common/master_detail_layout.dart';
 import '../widgets/common/song_list_tile.dart';
 import '../widgets/common/song_search_delegate.dart';
 
@@ -93,89 +94,84 @@ class _AlbumDetailPageState extends ConsumerState<AlbumDetailPage> {
           ? const Center(child: CircularProgressIndicator())
           : _album == null
               ? const Center(child: Text('加载失败'))
-              : ListView(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        children: [
-                          CoverImage(
-                            imageUrl: _album!.coverImage != null
-                                ? '${ref.read(apiClientProvider).baseUrl}${_album!.coverImage}'
-                                : null,
-                            size: 200,
-                            iconSize: 80,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            _album!.title,
-                            style: AppTextStyles.headlineMedium(context),
-                            textAlign: TextAlign.center,
-                          ),
-                          if (_album!.artist != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: Text(
-                                _album!.artist!,
-                                style: AppTextStyles.bodyMedium(context),
-                              ),
+              : MasterDetailLayout(
+                  header: Container(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      children: [
+                        CoverImage(
+                          imageUrl: _album!.coverImage != null
+                              ? '${ref.read(apiClientProvider).baseUrl}${_album!.coverImage}'
+                              : null,
+                          size: 200,
+                          iconSize: 80,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          _album!.title,
+                          style: AppTextStyles.headlineMedium(context),
+                          textAlign: TextAlign.center,
+                        ),
+                        if (_album!.artist != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              _album!.artist!,
+                              style: AppTextStyles.bodyMedium(context),
+                              textAlign: TextAlign.center,
                             ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${_album!.songCount ?? _album!.songs?.length ?? 0} 首歌曲',
-                            style: AppTextStyles.bodySmall(context),
                           ),
-                          const SizedBox(height: 16),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            spacing: 12,
-                            runSpacing: 8,
-                            children: [
-                              FilledButton.icon(
-                                onPressed: () {
-                                  final albumSongs = _album!.songs;
-                                  if (albumSongs != null &&
-                                      albumSongs.isNotEmpty) {
-                                    ref
-                                        .read(playerProvider.notifier)
-                                        .playQueue(albumSongs);
-                                  }
-                                },
-                                icon: const Icon(Icons.play_arrow),
-                                label: const Text('播放全部'),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed:
-                                    _songIds.isEmpty ? null : _addAllToPlaylist,
-                                icon: const Icon(Icons.playlist_add),
-                                label: const Text('添加全部到歌单'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${_album!.songCount ?? _album!.songs?.length ?? 0} 首歌曲',
+                          style: AppTextStyles.bodySmall(context),
+                        ),
+                        const SizedBox(height: 16),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 12,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: () {
+                                final albumSongs = _album!.songs;
+                                if (albumSongs != null &&
+                                    albumSongs.isNotEmpty) {
+                                  ref
+                                      .read(playerProvider.notifier)
+                                      .playQueue(albumSongs);
+                                }
+                              },
+                              icon: const Icon(Icons.play_arrow),
+                              label: const Text('播放全部'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed:
+                                  _songIds.isEmpty ? null : _addAllToPlaylist,
+                              icon: const Icon(Icons.playlist_add),
+                              label: const Text('添加全部到歌单'),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                    if (_album!.songs != null)
-                      ...ListTile.divideTiles(
-                        context: context,
-                        tiles: _album!.songs!.asMap().entries.map((entry) {
-                          final song = entry.value;
-                          return SongListTile(
-                            title: song.title,
-                            artist: song.artist,
-                            duration: song.duration,
-                            trackNo: song.trackNo,
-                            onTap: () {
-                              ref.read(playerProvider.notifier).playSong(
-                                    song,
-                                    queue: _album!.songs!,
-                                    index: entry.key,
-                                  );
-                            },
-                          );
-                        }),
-                      ),
-                  ],
+                  ),
+                  items: (_album!.songs ?? const []).asMap().entries.map((entry) {
+                    final song = entry.value;
+                    return SongListTile(
+                      title: song.title,
+                      artist: song.artist,
+                      duration: song.duration,
+                      trackNo: song.trackNo,
+                      onTap: () {
+                        ref.read(playerProvider.notifier).playSong(
+                              song,
+                              queue: _album!.songs!,
+                              index: entry.key,
+                            );
+                      },
+                    );
+                  }).toList(),
                 ),
     );
   }

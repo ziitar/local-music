@@ -11,6 +11,7 @@ class SongListTile extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final Widget? trailing;
+  final bool asCard;
 
   const SongListTile({
     super.key,
@@ -21,12 +22,16 @@ class SongListTile extends StatelessWidget {
     this.onTap,
     this.onLongPress,
     this.trailing,
+    this.asCard = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return ListTile(
+    final tile = ListTile(
+      shape: asCard
+          ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
+          : null,
       leading: SizedBox(
         width: 32,
         child: trackNo != null
@@ -56,6 +61,14 @@ class SongListTile extends StatelessWidget {
       onTap: onTap,
       onLongPress: onLongPress,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+    );
+
+    if (!asCard) return tile;
+
+    return Material(
+      color: colors.surfaceVariant,
+      borderRadius: BorderRadius.circular(12),
+      child: tile,
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../models/pagination.dart';
+import '../../utils/responsive.dart';
 
 /// Generic paginated list view supporting ListView and GridView layouts.
 ///
@@ -32,6 +33,19 @@ class PaginatedListView<T> extends StatefulWidget {
   /// Grid delegate for GridView layout.
   /// Only used when gridItemBuilder is provided.
   final SliverGridDelegate? gridDelegate;
+
+  /// Optional builder used as a multi-column grid when available width >= [wideGridBreakpoint].
+  final Widget Function(BuildContext context, T item, int index)?
+      wideGridItemBuilder;
+
+  /// Breakpoint width for switching from [itemBuilder] list to [wideGridItemBuilder] grid.
+  final double wideGridBreakpoint;
+
+  /// Max cross-axis extent for [wideGridItemBuilder].
+  final double wideGridMaxCrossAxisExtent;
+
+  /// Main-axis extent for [wideGridItemBuilder] items.
+  final double wideGridMainAxisExtent;
 
   /// Whether to show search bar.
   final bool showSearch;
@@ -69,6 +83,10 @@ class PaginatedListView<T> extends StatefulWidget {
     this.itemBuilder,
     this.gridItemBuilder,
     this.gridDelegate,
+    this.wideGridItemBuilder,
+    this.wideGridBreakpoint = 720,
+    this.wideGridMaxCrossAxisExtent = 440,
+    this.wideGridMainAxisExtent = 74,
     this.showSearch = false,
     this.searchHint,
     this.emptyWidget,
@@ -217,98 +235,151 @@ class _PaginatedListViewState<T> extends State<PaginatedListView<T>> {
   }
 
   Widget _buildSearchBar() {
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: TextField(
-        controller: _searchController,
-        decoration: InputDecoration(
-          hintText: widget.searchHint ?? '搜索...',
-          prefixIcon: const Icon(Icons.search),
-          suffixIcon: _searchController.text.isNotEmpty
-              ? IconButton(
-                  icon: const Icon(Icons.clear),
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() => _search = null);
-                    _loadItems(refresh: true);
-                  },
-                )
-              : null,
-          filled: true,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide.none,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final responsive = AppResponsive.fromConstraints(constraints);
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            responsive.pagePadding,
+            12,
+            responsive.pagePadding,
+            8,
           ),
-        ),
-        onSubmitted: (v) {
-          setState(() => _search = v.isEmpty ? null : v);
-          _loadItems(refresh: true);
-        },
-      ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: responsive.isWide ? 560 : double.infinity,
+              ),
+              child: TextField(
+                controller: _searchController,
+                decoration: InputDecoration(
+                  hintText: widget.searchHint ?? '搜索...',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _searchController.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _search = null);
+                            _loadItems(refresh: true);
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+                onSubmitted: (v) {
+                  setState(() => _search = v.isEmpty ? null : v);
+                  _loadItems(refresh: true);
+                },
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
   Widget _buildList() {
-    if (widget.gridItemBuilder != null) {
-      return GridView.builder(
-        controller: _scrollController,
-        padding: widget.padding ?? const EdgeInsets.all(16),
-        gridDelegate: widget.gridDelegate ??
-            const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 180,
-              childAspectRatio: 0.75,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final responsive = AppResponsive.fromConstraints(constraints);
+        final pad = responsive.pagePadding;
+
+        if (widget.gridItemBuilder != null) {
+          return GridView.builder(
+            controller: _scrollController,
+            padding: widget.padding ?? EdgeInsets.all(pad),
+            gridDelegate: widget.gridDelegate ??
+                SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: responsive.cardGridMaxExtent,
+                  childAspectRatio: 0.75,
+                  crossAxisSpacing: responsive.isWide ? 16 : 12,
+                  mainAxisSpacing: responsive.isWide ? 16 : 12,
+                ),
+            itemCount: _items.length + (_loadingMore ? 1 : 0),
+            itemBuilder: (context, index) {
+              if (index == _items.length) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final itemData = _items[index];
+              return KeyedSubtree(
+                key: widget.keyExtractor != null
+                    ? ValueKey(widget.keyExtractor!(itemData))
+                    : null,
+                child: widget.gridItemBuilder!(context, itemData, index),
+              );
+            },
+          );
+        }
+
+        if (widget.wideGridItemBuilder != null &&
+            constraints.maxWidth >= widget.wideGridBreakpoint) {
+          return GridView.builder(
+            controller: _scrollController,
+            padding: widget.padding ?? EdgeInsets.all(pad),
+            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: widget.wideGridMaxCrossAxisExtent,
+              mainAxisExtent:
+                  widget.wideGridMainAxisExtent * responsive.uiScale,
               crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
+              mainAxisSpacing: 10,
             ),
-        itemCount: _items.length + (_loadingMore ? 1 : 0),
-        itemBuilder: (context, index) {
-          if (index == _items.length) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final itemData = _items[index];
-          return KeyedSubtree(
-            key: widget.keyExtractor != null
-                ? ValueKey(widget.keyExtractor!(itemData))
-                : null,
-            child: widget.gridItemBuilder!(context, itemData, index),
-          );
-        },
-      );
-    }
-
-    return ListView.builder(
-      controller: _scrollController,
-      padding: widget.padding,
-      physics: widget.physics,
-      shrinkWrap: widget.shrinkWrap,
-      itemCount: _items.length + (_loadingMore ? 1 : 0),
-      itemBuilder: (context, index) {
-        if (index == _items.length) {
-          return const Center(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: CircularProgressIndicator(),
-            ),
+            itemCount: _items.length + (_loadingMore ? 1 : 0),
+            itemBuilder: (context, index) {
+              if (index == _items.length) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final itemData = _items[index];
+              return KeyedSubtree(
+                key: widget.keyExtractor != null
+                    ? ValueKey(widget.keyExtractor!(itemData))
+                    : null,
+                child: widget.wideGridItemBuilder!(context, itemData, index),
+              );
+            },
           );
         }
 
-        final itemData = _items[index];
-        final item = widget.itemBuilder!(context, itemData, index);
+        return ListView.builder(
+          controller: _scrollController,
+          padding: widget.padding,
+          physics: widget.physics,
+          shrinkWrap: widget.shrinkWrap,
+          itemCount: _items.length + (_loadingMore ? 1 : 0),
+          itemBuilder: (context, index) {
+            if (index == _items.length) {
+              return const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: CircularProgressIndicator(),
+                ),
+              );
+            }
 
-        if (widget.showDivider && index < _items.length - 1) {
-          return Column(
-            key: widget.keyExtractor != null
-                ? ValueKey(widget.keyExtractor!(itemData))
-                : null,
-            children: [item, const Divider(height: 1)],
-          );
-        }
+            final itemData = _items[index];
+            final item = widget.itemBuilder!(context, itemData, index);
 
-        return KeyedSubtree(
-          key: widget.keyExtractor != null
-              ? ValueKey(widget.keyExtractor!(itemData))
-              : null,
-          child: item,
+            if (widget.showDivider && index < _items.length - 1) {
+              return Column(
+                key: widget.keyExtractor != null
+                    ? ValueKey(widget.keyExtractor!(itemData))
+                    : null,
+                children: [item, const Divider(height: 1)],
+              );
+            }
+
+            return KeyedSubtree(
+              key: widget.keyExtractor != null
+                  ? ValueKey(widget.keyExtractor!(itemData))
+                  : null,
+              child: item,
+            );
+          },
         );
       },
     );

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,7 @@ import '../services/lyrics_service.dart';
 import '../theme/colors.dart';
 import '../theme/text_styles.dart';
 import '../utils/format_duration.dart';
+import '../utils/responsive.dart';
 import '../widgets/common/add_to_playlist_sheet.dart';
 import '../widgets/common/cover_image.dart';
 
@@ -273,24 +275,207 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
                 ),
                 // Layer 4: Main content
                 SafeArea(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final responsive =
+                          AppResponsive.fromConstraints(constraints);
+                      final isWideSplit =
+                          constraints.maxWidth >= 700 &&
+                          constraints.maxHeight >= 340;
+
+                      if (isWideSplit && _viewMode != _ViewMode.lyrics) {
+                        return _buildWideSplitLayout(
+                          song,
+                          player,
+                          lyricsState,
+                          responsive,
+                        );
+                      }
+
+                      return Column(
+                        children: [
+                          if (!isWideSplit) _buildViewIndicator(),
+                          Expanded(
+                            child: GestureDetector(
+                              onHorizontalDragEnd: _onSwipe,
+                              child: _buildCurrentView(
+                                song,
+                                player,
+                                lyricsState,
+                              ),
+                            ),
+                          ),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: isWideSplit ? 820 : double.infinity,
+                            ),
+                            child: _buildControls(
+                              song,
+                              player,
+                              responsive,
+                              isWideSplit: isWideSplit,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildWideSplitLayout(
+    Song song,
+    PlayerState player,
+    LyricsState lyricsState,
+    AppResponsive responsive,
+  ) {
+    final isShort = responsive.height < 520;
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: responsive.pagePadding,
+        vertical: isShort ? 8 : 16,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 5,
+            child: Column(
+              children: [
+                Expanded(
+                  child: _buildWideCoverInfo(song, responsive),
+                ),
+                _buildControls(
+                  song,
+                  player,
+                  responsive,
+                  isWideSplit: true,
+                ),
+              ],
+            ),
+          ),
+          SizedBox(width: responsive.scale(24)),
+          Expanded(
+            flex: 6,
+            child: _buildLyricsView(song, player, lyricsState),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWideCoverInfo(Song song, AppResponsive responsive) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isCompactHeight = constraints.maxHeight < 250;
+        if (isCompactHeight) {
+          final coverSize = (constraints.maxHeight * 0.72).clamp(72.0, 140.0);
+          return Center(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CoverImage(
+                  key: ValueKey('cover-${song.id}-${song.coverImage}'),
+                  imageUrl: song.coverImage != null
+                      ? '${ref.read(apiClientProvider).baseUrl}${song.coverImage}'
+                      : null,
+                  size: coverSize,
+                  iconSize: coverSize * 0.35,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // View indicator dots
-                      _buildViewIndicator(),
-                      // Main content area
-                      Expanded(
-                        child: GestureDetector(
-                          onHorizontalDragEnd: _onSwipe,
-                          child: _buildCurrentView(song, player, lyricsState),
-                        ),
+                      Text(
+                        song.title,
+                        style: AppTextStyles.titleLarge(context),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      // Controls
-                      _buildControls(song, player),
+                      const SizedBox(height: 4),
+                      Text(
+                        song.artist,
+                        style: AppTextStyles.bodyMedium(context),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        song.album,
+                        style: AppTextStyles.bodySmall(context),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ],
                   ),
                 ),
               ],
             ),
+          );
+        }
+
+        final coverSize = math
+            .min(constraints.maxWidth * 0.62, constraints.maxHeight * 0.56)
+            .clamp(120.0, 320.0);
+        return Center(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.3),
+                        blurRadius: 20,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: CoverImage(
+                    key: ValueKey('cover-${song.id}-${song.coverImage}'),
+                    imageUrl: song.coverImage != null
+                        ? '${ref.read(apiClientProvider).baseUrl}${song.coverImage}'
+                        : null,
+                    size: coverSize,
+                    iconSize: coverSize * 0.28,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                SizedBox(height: responsive.scale(20)),
+                Text(
+                  song.title,
+                  style: AppTextStyles.headlineMedium(context),
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  song.artist,
+                  style: AppTextStyles.bodyMedium(context),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  song.album,
+                  style: AppTextStyles.bodySmall(context),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -342,11 +527,16 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
   Widget _buildCoverView(Song song) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final coverSize = (constraints.maxHeight * 0.48).clamp(140.0, 280.0);
+        final coverSize = math
+            .min(constraints.maxHeight * 0.45, constraints.maxWidth * 0.65)
+            .clamp(100.0, 280.0);
+        final pad = constraints.maxHeight < 360 ? 12.0 : 24.0;
         return SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: EdgeInsets.all(pad),
           child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: constraints.maxHeight - 48),
+            constraints: BoxConstraints(
+              minHeight: math.max(0.0, constraints.maxHeight - pad * 2),
+            ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -372,7 +562,7 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
                     borderRadius: BorderRadius.circular(16),
                   ),
                 ),
-                const SizedBox(height: 24),
+                SizedBox(height: constraints.maxHeight < 380 ? 12 : 24),
                 Text(
                   song.title,
                   style: AppTextStyles.headlineMedium(context),
@@ -381,9 +571,21 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 8),
-                Text(song.artist, style: AppTextStyles.bodyMedium(context)),
+                Text(
+                  song.artist,
+                  style: AppTextStyles.bodyMedium(context),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 const SizedBox(height: 4),
-                Text(song.album, style: AppTextStyles.bodySmall(context)),
+                Text(
+                  song.album,
+                  style: AppTextStyles.bodySmall(context),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ],
             ),
           ),
@@ -520,11 +722,23 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
     );
   }
 
-  Widget _buildControls(Song song, PlayerState player) {
+  Widget _buildControls(
+    Song song,
+    PlayerState player,
+    AppResponsive responsive, {
+    bool isWideSplit = false,
+  }) {
     final colors = AppColors.of(context);
+    final padH = isWideSplit ? 12.0 : responsive.pagePadding;
+    final padV = responsive.isShort ? 8.0 : (isWideSplit ? 12.0 : 20.0);
+    final primaryIconSize = responsive.isVeryNarrow
+        ? 28.0
+        : (responsive.scale(36).clamp(32.0, 42.0));
+
     return Padding(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.symmetric(horizontal: padH, vertical: padV),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           // Progress
           Row(
@@ -569,7 +783,7 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
                     ref.read(playerProvider.notifier).cyclePlayMode(),
               ),
               IconButton(
-                icon: const Icon(Icons.skip_previous, size: 36),
+                icon: Icon(Icons.skip_previous, size: primaryIconSize),
                 color: colors.textPrimary,
                 onPressed: () => ref.read(playerProvider.notifier).previous(),
               ),
@@ -582,14 +796,14 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
                   icon: Icon(
                     player.isPlaying ? Icons.pause : Icons.play_arrow,
                     color: Colors.white,
-                    size: 36,
+                    size: primaryIconSize,
                   ),
                   onPressed: () =>
                       ref.read(playerProvider.notifier).togglePlay(),
                 ),
               ),
               IconButton(
-                icon: const Icon(Icons.skip_next, size: 36),
+                icon: Icon(Icons.skip_next, size: primaryIconSize),
                 color: colors.textPrimary,
                 onPressed: () => ref.read(playerProvider.notifier).next(),
               ),

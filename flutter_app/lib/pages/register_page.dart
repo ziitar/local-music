@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../theme/colors.dart';
 import '../theme/text_styles.dart';
 import '../providers/auth_provider.dart';
+import '../utils/responsive.dart';
 
 class RegisterPage extends ConsumerStatefulWidget {
   const RegisterPage({super.key});
@@ -46,18 +47,17 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('注册')),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400),
-            child: Form(
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final responsive = AppResponsive.fromConstraints(constraints);
+            final formContent = Form(
               key: _formKey,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text('创建账号', style: AppTextStyles.headlineMedium(context)),
-                  const SizedBox(height: 32),
+                  SizedBox(height: responsive.isShort ? 20 : 32),
                   TextFormField(
                     controller: _usernameController,
                     decoration: const InputDecoration(
@@ -102,7 +102,7 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
                   const SizedBox(height: 24),
                   SizedBox(
                     width: double.infinity,
-                    height: 48,
+                    height: responsive.scale(48),
                     child: FilledButton(
                       onPressed: auth.isLoading ? null : _register,
                       child: auth.isLoading
@@ -117,8 +117,30 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
                   ),
                 ],
               ),
-            ),
-          ),
+            );
+
+            return Center(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.all(responsive.pagePadding),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: responsive.isWide ? responsive.scale(440) : 400,
+                  ),
+                  child: responsive.isWide
+                      ? Container(
+                          padding: EdgeInsets.all(responsive.scale(32)),
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: colors.divider),
+                          ),
+                          child: formContent,
+                        )
+                      : formContent,
+                ),
+              ),
+            );
+          },
         ),
       ),
     );

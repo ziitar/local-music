@@ -146,45 +146,80 @@ class _EqualizerPageState extends ConsumerState<EqualizerPage> {
   Widget _buildBandSliders() {
     final bands = _eq.getBands();
 
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        children: [
-          // dB scale labels
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('+12 dB', style: AppTextStyles.bodySmall(context)),
-                Text('0 dB', style: AppTextStyles.bodySmall(context)),
-                Text('-12 dB', style: AppTextStyles.bodySmall(context)),
-              ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isShort = constraints.maxHeight < 320;
+        final pad = isShort ? 8.0 : 16.0;
+        final minBandsWidth = bands.length * 48.0;
+
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 920),
+            child: Padding(
+              padding: EdgeInsets.all(pad),
+              child: Column(
+                children: [
+                  // dB scale labels
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('+12 dB', style: AppTextStyles.bodySmall(context)),
+                        Text('0 dB', style: AppTextStyles.bodySmall(context)),
+                        Text('-12 dB', style: AppTextStyles.bodySmall(context)),
+                      ],
+                    ),
+                  ),
+                  SizedBox(height: isShort ? 4 : 8),
+                  // Band sliders
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, sliderConstraints) {
+                        if (sliderConstraints.maxWidth < minBandsWidth) {
+                          return SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SizedBox(
+                              height: sliderConstraints.maxHeight,
+                              child: Row(
+                                children: List.generate(bands.length, (i) {
+                                  return EqBandSlider(
+                                    label: bands[i].frequencyLabel,
+                                    value: _gains.length > i ? _gains[i] : 0.0,
+                                    onChanged: (v) => _setBandGain(i, v),
+                                  );
+                                }),
+                              ),
+                            ),
+                          );
+                        }
+
+                        return Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: List.generate(bands.length, (i) {
+                            return EqBandSlider(
+                              label: bands[i].frequencyLabel,
+                              value: _gains.length > i ? _gains[i] : 0.0,
+                              onChanged: (v) => _setBandGain(i, v),
+                            );
+                          }),
+                        );
+                      },
+                    ),
+                  ),
+                  SizedBox(height: isShort ? 4 : 16),
+                  // Reset button
+                  TextButton.icon(
+                    onPressed: () => _selectPreset('flat'),
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('重置'),
+                  ),
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 8),
-          // Band sliders
-          Expanded(
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: List.generate(bands.length, (i) {
-                return EqBandSlider(
-                  label: bands[i].frequencyLabel,
-                  value: _gains.length > i ? _gains[i] : 0.0,
-                  onChanged: (v) => _setBandGain(i, v),
-                );
-              }),
-            ),
-          ),
-          const SizedBox(height: 16),
-          // Reset button
-          TextButton.icon(
-            onPressed: () => _selectPreset('flat'),
-            icon: const Icon(Icons.refresh, size: 18),
-            label: const Text('重置'),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

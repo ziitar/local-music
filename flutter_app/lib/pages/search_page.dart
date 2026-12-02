@@ -33,7 +33,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       appBar: AppBar(
         title: TextField(
           controller: _controller,
-          autofocus: true,
+          autofocus: false,
           decoration: InputDecoration(
             hintText: '搜索歌曲、歌手、专辑...',
             border: InputBorder.none,
@@ -80,6 +80,24 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   title: song.title,
                   artist: song.artist,
                   duration: song.duration,
+                  onTap: () {
+                    ref.read(playerProvider.notifier).playSong(
+                          song,
+                          queue: [],
+                          index: index,
+                        );
+                  },
+                  onLongPress: () {
+                    AddToPlaylistSheet.show(context, ref, songId: song.id);
+                  },
+                );
+              },
+              wideGridItemBuilder: (context, song, index) {
+                return SongListTile(
+                  title: song.title,
+                  artist: song.artist,
+                  duration: song.duration,
+                  asCard: true,
                   onTap: () {
                     ref.read(playerProvider.notifier).playSong(
                           song,

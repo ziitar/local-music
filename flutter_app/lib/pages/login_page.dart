@@ -5,6 +5,7 @@ import '../theme/colors.dart';
 import '../providers/auth_provider.dart';
 import '../providers/providers.dart';
 import '../theme/text_styles.dart';
+import '../utils/responsive.dart';
 
 class LoginPage extends ConsumerStatefulWidget {
   const LoginPage({super.key});
@@ -67,20 +68,19 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     }
 
     return Scaffold(
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400),
-            child: Form(
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final responsive = AppResponsive.fromConstraints(constraints);
+            final formContent = Form(
               key: _formKey,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.music_note, size: 64, color: colors.primary),
+                  Icon(Icons.music_note, size: responsive.scale(64), color: colors.primary),
                   const SizedBox(height: 16),
                   Text('Local Music', style: AppTextStyles.headlineMedium(context)),
-                  const SizedBox(height: 32),
+                  SizedBox(height: responsive.isShort ? 20 : 32),
                   TextFormField(
                     controller: _serverController,
                     decoration: const InputDecoration(
@@ -123,7 +123,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   const SizedBox(height: 24),
                   SizedBox(
                     width: double.infinity,
-                    height: 48,
+                    height: responsive.scale(48),
                     child: FilledButton(
                       onPressed: auth.isLoading ? null : _login,
                       child: auth.isLoading
@@ -138,8 +138,30 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   ),
                 ],
               ),
-            ),
-          ),
+            );
+
+            return Center(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.all(responsive.pagePadding),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: responsive.isWide ? responsive.scale(440) : 400,
+                  ),
+                  child: responsive.isWide
+                      ? Container(
+                          padding: EdgeInsets.all(responsive.scale(32)),
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: colors.divider),
+                          ),
+                          child: formContent,
+                        )
+                      : formContent,
+                ),
+              ),
+            );
+          },
         ),
       ),
     );

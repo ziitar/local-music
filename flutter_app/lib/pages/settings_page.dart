@@ -8,6 +8,7 @@ import '../providers/auth_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/providers.dart';
 import '../providers/settings_provider.dart';
+import '../utils/responsive.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -24,8 +25,18 @@ class SettingsPage extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
-      body: ListView(
-        children: [
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final responsive = AppResponsive.fromConstraints(constraints);
+          return Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: responsive.readableMaxWidth),
+              child: ListView(
+                padding: EdgeInsets.symmetric(
+                  horizontal: responsive.isWide ? 16 : 0,
+                  vertical: 8,
+                ),
+                children: [
           // User info
           if (auth.user != null)
             ListTile(
@@ -61,21 +72,22 @@ class SettingsPage extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: SegmentedButton<ThemeMode>(
-              segments: const [
+              showSelectedIcon: !responsive.isVeryNarrow,
+              segments: [
                 ButtonSegment(
                   value: ThemeMode.system,
-                  label: Text('跟随系统'),
-                  icon: Icon(Icons.brightness_auto),
+                  label: const Text('跟随系统', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  icon: responsive.isVeryNarrow ? null : const Icon(Icons.brightness_auto),
                 ),
                 ButtonSegment(
                   value: ThemeMode.light,
-                  label: Text('浅色'),
-                  icon: Icon(Icons.light_mode),
+                  label: const Text('浅色', maxLines: 1),
+                  icon: responsive.isVeryNarrow ? null : const Icon(Icons.light_mode),
                 ),
                 ButtonSegment(
                   value: ThemeMode.dark,
-                  label: Text('深色'),
-                  icon: Icon(Icons.dark_mode),
+                  label: const Text('深色', maxLines: 1),
+                  icon: responsive.isVeryNarrow ? null : const Icon(Icons.dark_mode),
                 ),
               ],
               selected: {ref.watch(themeModeProvider)},
@@ -212,7 +224,11 @@ class SettingsPage extends ConsumerWidget {
               label: Text('退出登录', style: TextStyle(color: colors.error)),
             ),
           ),
-        ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

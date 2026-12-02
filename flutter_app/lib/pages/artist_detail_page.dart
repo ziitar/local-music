@@ -7,6 +7,7 @@ import '../models/song.dart';
 import '../providers/player_provider.dart';
 import '../providers/providers.dart';
 import '../widgets/common/add_to_playlist_sheet.dart';
+import '../widgets/common/master_detail_layout.dart';
 import '../widgets/common/song_list_tile.dart';
 import '../widgets/common/song_search_delegate.dart';
 
@@ -92,52 +93,53 @@ class _ArtistDetailPageState extends ConsumerState<ArtistDetailPage> {
           ? const Center(child: CircularProgressIndicator())
           : _artist == null
               ? const Center(child: Text('加载失败'))
-              : ListView(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        children: [
-                          CircleAvatar(
-                            radius: 48,
-                            backgroundColor: colors.primaryLight,
+              : MasterDetailLayout(
+                  header: Container(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      children: [
+                        CircleAvatar(
+                          radius: 48,
+                          backgroundColor: colors.primaryLight,
+                          child: Text(
+                            _artist!.name.isNotEmpty ? _artist!.name[0] : '?',
+                            style: const TextStyle(
+                              fontSize: 36,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          _artist!.name,
+                          style: AppTextStyles.headlineMedium(context),
+                          textAlign: TextAlign.center,
+                        ),
+                        if (_artist!.alias != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
                             child: Text(
-                              _artist!.name.isNotEmpty ? _artist!.name[0] : '?',
-                              style: const TextStyle(
-                                fontSize: 36,
-                                color: Colors.white,
-                              ),
+                              _artist!.alias!,
+                              style: AppTextStyles.bodyMedium(context),
+                              textAlign: TextAlign.center,
                             ),
                           ),
-                          const SizedBox(height: 16),
-                          Text(
-                            _artist!.name,
-                            style: AppTextStyles.headlineMedium(context),
-                          ),
-                          if (_artist!.alias != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: Text(
-                                _artist!.alias!,
-                                style: AppTextStyles.bodyMedium(context),
-                              ),
-                            ),
-                          const SizedBox(height: 8),
-                          Text(
-                            '${_artist!.songCount ?? _songs.length} 首歌曲 · ${_artist!.albumCount ?? 0} 张专辑',
-                            style: AppTextStyles.bodySmall(context),
-                          ),
-                          const SizedBox(height: 16),
-                          OutlinedButton.icon(
-                            onPressed: _songs.isEmpty ? null : _addAllToPlaylist,
-                            icon: const Icon(Icons.playlist_add),
-                            label: const Text('添加全部到歌单'),
-                          ),
-                        ],
-                      ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '${_artist!.songCount ?? _songs.length} 首歌曲 · ${_artist!.albumCount ?? 0} 张专辑',
+                          style: AppTextStyles.bodySmall(context),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 16),
+                        OutlinedButton.icon(
+                          onPressed: _songs.isEmpty ? null : _addAllToPlaylist,
+                          icon: const Icon(Icons.playlist_add),
+                          label: const Text('添加全部到歌单'),
+                        ),
+                      ],
                     ),
-                    ..._buildSongs(),
-                  ],
+                  ),
+                  items: _buildSongs(),
                 ),
     );
   }

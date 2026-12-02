@@ -4,6 +4,7 @@ import '../theme/text_styles.dart';
 import '../models/playlist.dart';
 import '../providers/player_provider.dart';
 import '../providers/providers.dart';
+import '../widgets/common/master_detail_layout.dart';
 import '../widgets/common/song_list_tile.dart';
 import '../widgets/common/song_search_delegate.dart';
 import '../widgets/common/cover_image.dart';
@@ -112,68 +113,72 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
           ? const Center(child: CircularProgressIndicator())
           : _playlist == null
               ? const Center(child: Text('加载失败'))
-              : ListView(
-                  children: [
-                    // Header
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        children: [
-                          CoverImage(
-                            imageUrl: _playlist!.coverImage != null
-                                ? '${ref.read(apiClientProvider).baseUrl}${_playlist!.coverImage}'
-                                : null,
-                            size: 200,
-                            iconSize: 80,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(_playlist!.name, style: AppTextStyles.headlineMedium(context), textAlign: TextAlign.center),
-                          if (_playlist!.description != null && _playlist!.description!.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: Text(_playlist!.description!, style: AppTextStyles.bodyMedium(context)),
+              : MasterDetailLayout(
+                  header: Container(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      children: [
+                        CoverImage(
+                          imageUrl: _playlist!.coverImage != null
+                              ? '${ref.read(apiClientProvider).baseUrl}${_playlist!.coverImage}'
+                              : null,
+                          size: 200,
+                          iconSize: 80,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          _playlist!.name,
+                          style: AppTextStyles.headlineMedium(context),
+                          textAlign: TextAlign.center,
+                        ),
+                        if (_playlist!.description != null &&
+                            _playlist!.description!.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              _playlist!.description!,
+                              style: AppTextStyles.bodyMedium(context),
+                              textAlign: TextAlign.center,
                             ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${_playlist!.songCount ?? _playlist!.songs?.length ?? 0} 首歌曲',
-                            style: AppTextStyles.bodySmall(context),
                           ),
-                          const SizedBox(height: 16),
-                          FilledButton.icon(
-                            onPressed: () {
-                              final songs = _playlist!.songs;
-                              if (songs != null && songs.isNotEmpty) {
-                                ref.read(playerProvider.notifier).playQueue(songs);
-                              }
-                            },
-                            icon: const Icon(Icons.play_arrow),
-                            label: const Text('播放全部'),
-                          ),
-                        ],
-                      ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${_playlist!.songCount ?? _playlist!.songs?.length ?? 0} 首歌曲',
+                          style: AppTextStyles.bodySmall(context),
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: () {
+                            final songs = _playlist!.songs;
+                            if (songs != null && songs.isNotEmpty) {
+                              ref.read(playerProvider.notifier).playQueue(songs);
+                            }
+                          },
+                          icon: const Icon(Icons.play_arrow),
+                          label: const Text('播放全部'),
+                        ),
+                      ],
                     ),
-                    // Songs
-                    if (_playlist!.songs != null)
-                      ...ListTile.divideTiles(
-                        context: context,
-                        tiles: _playlist!.songs!.asMap().entries.map((entry) {
-                          final song = entry.value;
-                          return SongListTile(
-                            title: song.title,
-                            artist: song.artist,
-                            duration: song.duration,
-                            onTap: () {
-                              ref.read(playerProvider.notifier).playSong(
-                                song,
-                                queue: _playlist!.songs!,
-                                index: entry.key,
-                              );
-                            },
-                            onLongPress: () => _showRemoveDialog(song.id, song.title),
-                          );
-                        }),
-                      ),
-                  ],
+                  ),
+                  items: (_playlist!.songs ?? const [])
+                      .asMap()
+                      .entries
+                      .map((entry) {
+                    final song = entry.value;
+                    return SongListTile(
+                      title: song.title,
+                      artist: song.artist,
+                      duration: song.duration,
+                      onTap: () {
+                        ref.read(playerProvider.notifier).playSong(
+                              song,
+                              queue: _playlist!.songs!,
+                              index: entry.key,
+                            );
+                      },
+                      onLongPress: () => _showRemoveDialog(song.id, song.title),
+                    );
+                  }).toList(),
                 ),
     );
   }
