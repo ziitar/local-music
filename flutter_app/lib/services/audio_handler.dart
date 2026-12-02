@@ -114,6 +114,7 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
   final _snapshotController = StreamController<PlayerSnapshot>.broadcast();
   final _lyricsController = StreamController<LyricsState>.broadcast();
   final _playModeController = StreamController<PlayMode>.broadcast();
+  final _historyRecordedController = StreamController<int>.broadcast();
 
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
@@ -169,6 +170,7 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
   LyricsState get currentLyricsState => _lyricsState;
   Stream<LyricsState> get lyricsStream => _lyricsController.stream;
   Stream<PlayMode> get playModeChangedStream => _playModeController.stream;
+  Stream<int> get historyRecordedStream => _historyRecordedController.stream;
 
   void _initPlayerListeners() {
     _subscriptions.add(
@@ -369,7 +371,12 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
   }
 
   /// Plays [song], optionally replacing the current playback queue.
-  Future<void> playSong(Song song, {List<Song>? queue, int? index}) async {
+  Future<void> playSong(
+    Song song, {
+    List<Song>? queue,
+    int? index,
+    bool recordHistory = true,
+  }) async {
     final gen = ++_loadGeneration;
     _completedGeneration = null;
     _isLoadingSource = true;
@@ -457,6 +464,9 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
       // completion is never ignored.
       _isLoadingSource = false;
       _isLoadingToPlay = false;
+      if (recordHistory) {
+        unawaited(_recordPlayHistory(song.id));
+      }
       unawaited(
         _player.play().catchError((Object e) {
           if (gen == _loadGeneration) {
@@ -474,6 +484,19 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
         _isLoadingSource = false;
         _isLoadingToPlay = false;
       }
+    }
+  }
+
+  Future<void> _recordPlayHistory(int songId) async {
+    final api = _api;
+    if (api == null) return;
+    try {
+      await api.addHistory(songId);
+      if (!_historyRecordedController.isClosed) {
+        _historyRecordedController.add(songId);
+      }
+    } catch (e) {
+      _logger.w('Failed to record play history for song $songId: $e');
     }
   }
 
@@ -821,6 +844,7 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
           _snapshot.currentSong!,
           queue: _snapshot.queue,
           index: _snapshot.currentIndex,
+          recordHistory: false,
         ),
       );
     }
@@ -1054,6 +1078,7 @@ class AudioPlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler
     await _snapshotController.close();
     await _lyricsController.close();
     await _playModeController.close();
+    await _historyRecordedController.close();
     await _player.dispose();
   }
 }

@@ -11,11 +11,12 @@ PlayHistory _$PlayHistoryFromJson(Map<String, dynamic> json) => PlayHistory(
   playedAt: json['played_at'] as String,
   songId: (json['song_id'] as num).toInt(),
   title: json['title'] as String,
-  artist: json['artist'] as String,
-  album: json['album'] as String,
-  duration: (json['duration'] as num).toInt(),
-  quality: json['quality'] as String,
-  format: json['format'] as String,
+  artist: json['artist'] as String? ?? 'Unknown Artist',
+  album: json['album'] as String? ?? 'Unknown Album',
+  duration: (json['duration'] as num?)?.toInt() ?? 0,
+  quality: json['quality'] as String? ?? '',
+  format: json['format'] as String? ?? '',
+  coverImage: json['cover_image'] as String?,
 );
 
 Map<String, dynamic> _$PlayHistoryToJson(PlayHistory instance) =>
@@ -29,4 +30,5 @@ Map<String, dynamic> _$PlayHistoryToJson(PlayHistory instance) =>
       'duration': instance.duration,
       'quality': instance.quality,
       'format': instance.format,
+      'cover_image': instance.coverImage,
     };

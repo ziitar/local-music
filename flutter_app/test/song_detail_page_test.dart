@@ -29,6 +29,9 @@ class _FakeApiClient extends ApiClient {
   Future<Song> getSong(int id) async => songs[id]!;
 
   @override
+  Future<void> addHistory(int songId) async {}
+
+  @override
   Future<LyricsResponse> getLyrics(String title, String artist) {
     final handler = lyricsHandlers['$title|$artist'];
     if (handler != null) return handler();

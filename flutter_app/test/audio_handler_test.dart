@@ -26,8 +26,18 @@ class _FakeStorageService extends StorageService {
 class _FakeApiClient extends ApiClient {
   final Map<int, String> lyricsBySongTitle = {};
   final List<String> requestedStreamUrls = [];
+  final List<int> recordedHistorySongIds = [];
+  bool failAddHistory = false;
 
   _FakeApiClient() : super(_FakeStorageService());
+
+  @override
+  Future<void> addHistory(int songId) async {
+    if (failAddHistory) {
+      throw Exception('history failure');
+    }
+    recordedHistorySongIds.add(songId);
+  }
 
   @override
   String getStreamUrl(int id,
@@ -394,5 +404,32 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     expect(handler.currentSnapshot.currentSong?.id, song2.id);
+  });
+
+  test('records play history on playSong, emits event, and skips duplicate on quality change', () async {
+    final recordedEvents = <int>[];
+    final sub = handler.historyRecordedStream.listen(recordedEvents.add);
+    addTearDown(sub.cancel);
+
+    await handler.playSong(song1, queue: [song1, song2], index: 0);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(fakeApi.recordedHistorySongIds, [song1.id]);
+    expect(recordedEvents, [song1.id]);
+
+    // Changing quality reloads the stream without duplicating history
+    handler.setQuality('320');
+    await Future<void>.delayed(Duration.zero);
+
+    expect(fakeApi.recordedHistorySongIds, [song1.id]);
+
+    // Even if addHistory fails, playback still proceeds without setting an error
+    fakeApi.failAddHistory = true;
+    await handler.playSong(song2, queue: [song1, song2], index: 1);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(handler.currentSnapshot.currentSong?.id, song2.id);
+    expect(handler.currentSnapshot.error, isNull);
+    expect(fakePlayer.playing, isTrue);
   });
 }

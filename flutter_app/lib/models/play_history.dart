@@ -11,11 +11,18 @@ class PlayHistory {
   @JsonKey(name: 'song_id')
   final int songId;
   final String title;
+  @JsonKey(defaultValue: 'Unknown Artist')
   final String artist;
+  @JsonKey(defaultValue: 'Unknown Album')
   final String album;
+  @JsonKey(defaultValue: 0)
   final int duration;
+  @JsonKey(defaultValue: '')
   final String quality;
+  @JsonKey(defaultValue: '')
   final String format;
+  @JsonKey(name: 'cover_image')
+  final String? coverImage;
 
   const PlayHistory({
     required this.id,
@@ -27,6 +34,7 @@ class PlayHistory {
     required this.duration,
     required this.quality,
     required this.format,
+    this.coverImage,
   });
 
   factory PlayHistory.fromJson(Map<String, dynamic> json) =>
@@ -42,5 +50,6 @@ class PlayHistory {
         duration: duration,
         quality: quality,
         format: format,
+        coverImage: coverImage,
       );
 }
