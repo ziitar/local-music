@@ -24,4 +24,6 @@ class AppConfig {
   static const String storageKeyPlayMode = 'play_mode';
   static const String storageKeyQuality = 'quality';
   static const String storageKeyThemeMode = 'theme_mode';
+  static const String storageKeyBluetoothLyricsEnabled = 'bluetooth_lyrics_enabled';
+  static const String storageKeyBluetoothLyricsForce = 'bluetooth_lyrics_force';
 }

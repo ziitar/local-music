@@ -5,6 +5,7 @@ import '../theme/colors.dart';
 import '../theme/text_styles.dart';
 import '../models/eq_preset.dart';
 import '../providers/auth_provider.dart';
+import '../providers/player_provider.dart';
 import '../providers/providers.dart';
 import '../providers/settings_provider.dart';
 
@@ -16,6 +17,9 @@ class SettingsPage extends ConsumerWidget {
     final auth = ref.watch(authProvider);
     final storage = ref.watch(storageServiceProvider);
     final settings = ref.watch(playbackSettingsProvider);
+    final bluetoothConnected = ref.watch(
+      playerProvider.select((p) => p.bluetoothConnected),
+    );
     final colors = AppColors.of(context);
 
     return Scaffold(
@@ -152,6 +156,37 @@ class SettingsPage extends ConsumerWidget {
                   .setLoudnessNormalization(value);
             },
           ),
+
+          // Bluetooth / car lyrics toggle
+          SwitchListTile(
+            secondary: const Icon(Icons.bluetooth_audio),
+            title: const Text('蓝牙/车载歌词'),
+            subtitle: Text(
+              bluetoothConnected
+                  ? '已检测到蓝牙音频设备，播放时将推送歌词'
+                  : '未检测到蓝牙音频设备，连接后自动生效',
+            ),
+            value: settings.bluetoothLyricsEnabled,
+            activeThumbColor: colors.primary,
+            onChanged: (value) {
+              ref
+                  .read(playbackSettingsProvider.notifier)
+                  .setBluetoothLyricsEnabled(value);
+            },
+          ),
+          if (settings.bluetoothLyricsEnabled)
+            SwitchListTile(
+              secondary: const SizedBox(width: 24),
+              title: const Text('始终推送歌词（预览/调试）'),
+              subtitle: const Text('未连接蓝牙时也在媒体通知栏同步显示歌词'),
+              value: settings.bluetoothLyricsForce,
+              activeThumbColor: colors.primary,
+              onChanged: (value) {
+                ref
+                    .read(playbackSettingsProvider.notifier)
+                    .setBluetoothLyricsForce(value);
+              },
+            ),
 
           // About
           Padding(

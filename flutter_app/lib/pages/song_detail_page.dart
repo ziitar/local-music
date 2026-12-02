@@ -2,16 +2,17 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../theme/colors.dart';
-import '../theme/text_styles.dart';
-import '../models/song.dart';
 import '../models/lyrics.dart';
+import '../models/song.dart';
+import '../providers/lyrics_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/providers.dart';
+import '../services/lyrics_service.dart';
+import '../theme/colors.dart';
+import '../theme/text_styles.dart';
 import '../utils/format_duration.dart';
-import '../widgets/common/cover_image.dart';
 import '../widgets/common/add_to_playlist_sheet.dart';
-import '../widgets/lyrics/lrc_parser.dart';
+import '../widgets/common/cover_image.dart';
 
 /// View mode for the song detail page.
 enum _ViewMode { cover, lyrics }
@@ -26,34 +27,45 @@ class SongDetailPage extends ConsumerStatefulWidget {
 
 class _SongDetailPageState extends ConsumerState<SongDetailPage> {
   Song? _song;
-  List<LyricLine> _lyrics = [];
   bool _songLoading = true;
-  bool _lyricsLoading = false;
   String? _songError;
-  String? _lyricsError;
   int? _requestedSongId;
   _ViewMode _viewMode = _ViewMode.cover;
 
   // Lyrics auto-scroll
   static const double _estimatedLyricExtent = 56;
   final ScrollController _lyricsScrollController = ScrollController();
+  List<LyricLine> _boundLyrics = const [];
   List<GlobalKey> _lyricKeys = [];
   int _activeLyricIndex = -1;
   bool _userScrolling = false;
+  Timer? _userScrollTimer;
   int _songLoadToken = 0;
-  int _lyricsLoadToken = 0;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_loadSong(widget.id));
+    final playerSong = ref.read(playerProvider).currentSong;
+    final initialId = playerSong?.id ?? widget.id;
+    unawaited(
+      _loadSong(
+        initialId,
+        immediateSong: playerSong?.id == initialId ? playerSong : null,
+      ),
+    );
   }
 
   @override
   void didUpdateWidget(covariant SongDetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.id != widget.id) {
-      unawaited(_loadSong(widget.id));
+      final playerSong = ref.read(playerProvider).currentSong;
+      unawaited(
+        _loadSong(
+          widget.id,
+          immediateSong: playerSong?.id == widget.id ? playerSong : null,
+        ),
+      );
     }
   }
 
@@ -66,11 +78,12 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
       _songLoading = visibleSong == null;
       _songError = null;
       _song = visibleSong;
-      _resetLyricsState(loading: visibleSong != null);
     });
 
     if (visibleSong != null) {
-      unawaited(_loadLyrics(visibleSong));
+      unawaited(
+        ref.read(currentLyricsProvider.notifier).loadForSong(visibleSong),
+      );
     }
 
     try {
@@ -78,7 +91,8 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
       final song = await api.getSong(songId);
       if (!mounted || token != _songLoadToken) return;
 
-      final shouldReloadLyrics = visibleSong == null ||
+      final shouldLoadLyrics =
+          visibleSong == null ||
           visibleSong.title != song.title ||
           visibleSong.artist != song.artist;
 
@@ -87,80 +101,41 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
         _songLoading = false;
       });
 
-      if (shouldReloadLyrics) {
-        unawaited(_loadLyrics(song));
+      if (shouldLoadLyrics) {
+        unawaited(ref.read(currentLyricsProvider.notifier).loadForSong(song));
       }
     } catch (_) {
       if (!mounted || token != _songLoadToken) return;
       setState(() {
         _songLoading = false;
         _songError = '加载失败';
-        if (visibleSong == null) {
-          _lyricsLoading = false;
-        }
       });
     }
   }
 
-  Future<void> _loadLyrics(Song song) async {
-    final token = ++_lyricsLoadToken;
-    setState(() {
-      _resetLyricsState(loading: true);
-    });
-
-    try {
-      final api = ref.read(apiClientProvider);
-      final lyricsResp = await api.getLyrics(song.title, song.artist);
-      if (!mounted || token != _lyricsLoadToken) return;
-
-      final parsedLyrics = lyricsResp.lrc == null
-          ? <LyricLine>[]
-          : LrcParser.parse(
-              lyricsResp.lrc!,
-              translatedLrc: lyricsResp.translatedLrc,
-            );
-
-      setState(() {
-        _lyrics = parsedLyrics;
-        _lyricKeys = List.generate(parsedLyrics.length, (_) => GlobalKey());
-        _activeLyricIndex = -1;
-        _lyricsLoading = false;
-      });
-    } catch (_) {
-      if (!mounted || token != _lyricsLoadToken) return;
-      setState(() {
-        _lyrics = [];
-        _lyricKeys = [];
-        _activeLyricIndex = -1;
-        _lyricsLoading = false;
-        _lyricsError = '歌词加载失败';
-      });
-    }
-  }
-
-  void _resetLyricsState({required bool loading}) {
-    _lyrics = [];
-    _lyricKeys = [];
-    _activeLyricIndex = -1;
+  void _resetScrollForNewSong() {
+    _userScrollTimer?.cancel();
     _userScrolling = false;
-    _lyricsLoading = loading;
-    _lyricsError = null;
+    _activeLyricIndex = -1;
+    _boundLyrics = const [];
+    _lyricKeys = [];
     if (_lyricsScrollController.hasClients) {
       _lyricsScrollController.jumpTo(0);
     }
   }
 
-  @override
-  void dispose() {
-    _lyricsScrollController.dispose();
-    super.dispose();
+  void _syncLyricKeys(List<LyricLine> lines) {
+    if (identical(_boundLyrics, lines)) return;
+    _boundLyrics = lines;
+    _lyricKeys = List.generate(lines.length, (_) => GlobalKey());
+    _activeLyricIndex = -1;
   }
 
-  int _findActiveLyricIndex(Duration position) {
-    for (int i = _lyrics.length - 1; i >= 0; i--) {
-      if (position >= _lyrics[i].timestamp) return i;
-    }
-    return -1;
+  @override
+  void dispose() {
+    _userScrollTimer?.cancel();
+    _lyricsScrollController.dispose();
+    super.dispose();
   }
 
   void _scrollToActiveLyric(int index) {
@@ -171,13 +146,13 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
     final keyContext = _lyricKeys[index].currentContext;
     if (keyContext == null) {
       final position = _lyricsScrollController.position;
-      final targetOffset = (index * _estimatedLyricExtent) -
+      final targetOffset =
+          (index * _estimatedLyricExtent) -
           (position.viewportDimension / 2) +
           (_estimatedLyricExtent / 2);
-      final clampedOffset = targetOffset.clamp(
-        position.minScrollExtent,
-        position.maxScrollExtent,
-      ).toDouble();
+      final clampedOffset = targetOffset
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
       _lyricsScrollController.animateTo(
         clampedOffset,
         duration: const Duration(milliseconds: 300),
@@ -211,18 +186,29 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int?>(playerProvider.select((p) => p.currentSong?.id), (
+      prevId,
+      nextId,
+    ) {
+      if (nextId != null && nextId != _requestedSongId) {
+        final nextSong = ref.read(playerProvider).currentSong;
+        unawaited(_loadSong(nextId, immediateSong: nextSong));
+      }
+    });
+
+    ref.listen<int?>(currentLyricsProvider.select((l) => l.songId), (
+      prevSongId,
+      nextSongId,
+    ) {
+      if (prevSongId != nextSongId) {
+        _resetScrollForNewSong();
+      }
+    });
+
     final colors = AppColors.of(context);
     final player = ref.watch(playerProvider);
+    final lyricsState = ref.watch(currentLyricsProvider);
     final playerSong = player.currentSong;
-
-    // When the player advances to a different song, reload details for it once.
-    if (playerSong != null && playerSong.id != _requestedSongId) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && playerSong.id != _requestedSongId) {
-          unawaited(_loadSong(playerSong.id, immediateSong: playerSong));
-        }
-      });
-    }
 
     // Prefer the API-enriched _song if it matches the player's current song;
     // otherwise fall back to player.currentSong (which updates immediately).
@@ -295,7 +281,7 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
                       Expanded(
                         child: GestureDetector(
                           onHorizontalDragEnd: _onSwipe,
-                          child: _buildCurrentView(song, player),
+                          child: _buildCurrentView(song, player, lyricsState),
                         ),
                       ),
                       // Controls
@@ -340,62 +326,79 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
     );
   }
 
-  Widget _buildCurrentView(Song song, PlayerState player) {
+  Widget _buildCurrentView(
+    Song song,
+    PlayerState player,
+    LyricsState lyricsState,
+  ) {
     switch (_viewMode) {
       case _ViewMode.cover:
-        return _buildCoverView(song, player);
+        return _buildCoverView(song);
       case _ViewMode.lyrics:
-        return _buildLyricsView();
+        return _buildLyricsView(song, player, lyricsState);
     }
   }
 
-  Widget _buildCoverView(Song song, PlayerState player) {
-    return Padding(
-      padding: const EdgeInsets.all(32),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          // Album cover
-          Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.3),
-                  blurRadius: 20,
-                  offset: const Offset(0, 10),
+  Widget _buildCoverView(Song song) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final coverSize = (constraints.maxHeight * 0.48).clamp(140.0, 280.0);
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight - 48),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                // Album cover
+                Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.3),
+                        blurRadius: 20,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: CoverImage(
+                    key: ValueKey('cover-${song.id}-${song.coverImage}'),
+                    imageUrl: song.coverImage != null
+                        ? '${ref.read(apiClientProvider).baseUrl}${song.coverImage}'
+                        : null,
+                    size: coverSize,
+                    iconSize: coverSize * 0.28,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
                 ),
+                const SizedBox(height: 24),
+                Text(
+                  song.title,
+                  style: AppTextStyles.headlineMedium(context),
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 8),
+                Text(song.artist, style: AppTextStyles.bodyMedium(context)),
+                const SizedBox(height: 4),
+                Text(song.album, style: AppTextStyles.bodySmall(context)),
               ],
             ),
-            child: CoverImage(
-              key: ValueKey('cover-${song.id}-${song.coverImage}'),
-              imageUrl: song.coverImage != null
-                  ? '${ref.read(apiClientProvider).baseUrl}${song.coverImage}'
-                  : null,
-              size: 280,
-              iconSize: 80,
-              borderRadius: BorderRadius.circular(16),
-            ),
           ),
-          const SizedBox(height: 32),
-          Text(
-            song.title,
-            style: AppTextStyles.headlineMedium(context),
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 8),
-          Text(song.artist, style: AppTextStyles.bodyMedium(context)),
-          const SizedBox(height: 4),
-          Text(song.album, style: AppTextStyles.bodySmall(context)),
-        ],
-      ),
+        );
+      },
     );
   }
 
-  Widget _buildLyricsView() {
-    if (_lyricsLoading) {
+  Widget _buildLyricsView(
+    Song song,
+    PlayerState player,
+    LyricsState lyricsState,
+  ) {
+    final isStaleSong = lyricsState.songId != song.id;
+    if (lyricsState.isLoading || isStaleSong) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -412,24 +415,30 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
       );
     }
 
-    if (_lyrics.isEmpty) {
+    final lines = lyricsState.lines;
+    if (lines.isEmpty) {
       return Center(
         child: Text(
-          _lyricsError ?? '暂无歌词',
+          lyricsState.error ?? '暂无歌词',
           style: AppTextStyles.bodyMedium(context),
         ),
       );
     }
 
-    final colors = AppColors.of(context);
-    final player = ref.watch(playerProvider);
-    final activeIndex = _findActiveLyricIndex(player.position);
+    _syncLyricKeys(lines);
 
-    // Auto-scroll when active line changes (use addPostFrameCallback to avoid build-during-build)
+    final colors = AppColors.of(context);
+    final activeIndex = LyricsService.findActiveLyricIndex(
+      lines,
+      player.position,
+    );
+
     if (activeIndex != _activeLyricIndex && activeIndex >= 0) {
       _activeLyricIndex = activeIndex;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _scrollToActiveLyric(activeIndex);
+        if (mounted) {
+          _scrollToActiveLyric(activeIndex);
+        }
       });
     }
 
@@ -442,14 +451,15 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
           onNotification: (notification) {
             if (notification is ScrollStartNotification &&
                 notification.dragDetails != null) {
+              _userScrollTimer?.cancel();
               _userScrolling = true;
             } else if (notification is ScrollEndNotification) {
-              // Resume auto-scroll after 3 seconds of no manual scrolling
-              unawaited(
-                Future.delayed(const Duration(seconds: 3), () {
-                  if (mounted) setState(() => _userScrolling = false);
-                }),
-              );
+              _userScrollTimer?.cancel();
+              _userScrollTimer = Timer(const Duration(seconds: 3), () {
+                if (mounted) {
+                  setState(() => _userScrolling = false);
+                }
+              });
             }
             return false;
           },
@@ -459,9 +469,9 @@ class _SongDetailPageState extends ConsumerState<SongDetailPage> {
               vertical: centerPadding,
               horizontal: 32,
             ),
-            itemCount: _lyrics.length,
+            itemCount: lines.length,
             itemBuilder: (context, index) {
-              final line = _lyrics[index];
+              final line = lines[index];
               final isActive = index == activeIndex;
 
               return GestureDetector(

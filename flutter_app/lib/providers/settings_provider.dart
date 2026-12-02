@@ -11,6 +11,8 @@ class PlaybackSettings {
   final bool loudnessNormalizationEnabled;
   final String playMode;
   final String? quality;
+  final bool bluetoothLyricsEnabled;
+  final bool bluetoothLyricsForce;
 
   const PlaybackSettings({
     this.eqEnabled = false,
@@ -18,6 +20,8 @@ class PlaybackSettings {
     this.loudnessNormalizationEnabled = true,
     this.playMode = 'sequential',
     this.quality,
+    this.bluetoothLyricsEnabled = true,
+    this.bluetoothLyricsForce = false,
   });
 
   PlaybackSettings copyWith({
@@ -26,6 +30,9 @@ class PlaybackSettings {
     bool? loudnessNormalizationEnabled,
     String? playMode,
     String? quality,
+    bool clearQuality = false,
+    bool? bluetoothLyricsEnabled,
+    bool? bluetoothLyricsForce,
   }) {
     return PlaybackSettings(
       eqEnabled: eqEnabled ?? this.eqEnabled,
@@ -33,7 +40,10 @@ class PlaybackSettings {
       loudnessNormalizationEnabled:
           loudnessNormalizationEnabled ?? this.loudnessNormalizationEnabled,
       playMode: playMode ?? this.playMode,
-      quality: quality ?? this.quality,
+      quality: clearQuality ? null : (quality ?? this.quality),
+      bluetoothLyricsEnabled:
+          bluetoothLyricsEnabled ?? this.bluetoothLyricsEnabled,
+      bluetoothLyricsForce: bluetoothLyricsForce ?? this.bluetoothLyricsForce,
     );
   }
 }
@@ -57,6 +67,12 @@ class PlaybackSettingsNotifier extends StateNotifier<PlaybackSettings> {
       playMode:
           _storage.prefs.getString(AppConfig.storageKeyPlayMode) ?? 'sequential',
       quality: _storage.prefs.getString(AppConfig.storageKeyQuality),
+      bluetoothLyricsEnabled:
+          _storage.prefs.getBool(AppConfig.storageKeyBluetoothLyricsEnabled) ??
+              true,
+      bluetoothLyricsForce:
+          _storage.prefs.getBool(AppConfig.storageKeyBluetoothLyricsForce) ??
+              false,
     );
   }
 
@@ -81,12 +97,24 @@ class PlaybackSettingsNotifier extends StateNotifier<PlaybackSettings> {
   }
 
   void setQuality(String? quality) {
-    state = state.copyWith(quality: quality);
+    state = quality == null
+        ? state.copyWith(clearQuality: true)
+        : state.copyWith(quality: quality);
     if (quality != null) {
       _storage.prefs.setString(AppConfig.storageKeyQuality, quality);
     } else {
       _storage.prefs.remove(AppConfig.storageKeyQuality);
     }
+  }
+
+  void setBluetoothLyricsEnabled(bool value) {
+    state = state.copyWith(bluetoothLyricsEnabled: value);
+    _storage.prefs.setBool(AppConfig.storageKeyBluetoothLyricsEnabled, value);
+  }
+
+  void setBluetoothLyricsForce(bool value) {
+    state = state.copyWith(bluetoothLyricsForce: value);
+    _storage.prefs.setBool(AppConfig.storageKeyBluetoothLyricsForce, value);
   }
 }
 

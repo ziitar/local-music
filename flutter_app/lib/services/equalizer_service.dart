@@ -18,7 +18,8 @@ class EqualizerService {
   EqualizerService._();
 
   final _logger = Logger();
-  final SoLoud _soloud = SoLoud.instance;
+  SoLoud? _soloudInstance;
+  SoLoud get _soloud => _soloudInstance ??= SoLoud.instance;
 
   // ── State ──
   bool _enabled = false;

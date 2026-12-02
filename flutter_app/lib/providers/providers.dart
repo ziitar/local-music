@@ -1,9 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../services/storage_service.dart';
 import '../services/api_client.dart';
 import '../services/audio_handler.dart';
 import '../services/cache_service.dart';
 import '../services/loudness_service.dart';
+import '../services/lyrics_service.dart';
+import '../services/storage_service.dart';
 
 /// Storage service provider (initialized in main.dart).
 final storageServiceProvider = Provider<StorageService>((ref) {
@@ -34,4 +35,10 @@ final cacheServiceProvider = Provider<CacheService>((ref) {
 /// Loudness service provider.
 final loudnessServiceProvider = Provider<LoudnessService>((ref) {
   return LoudnessService();
+});
+
+/// Shared lyrics service provider.
+final lyricsServiceProvider = Provider<LyricsService>((ref) {
+  final api = ref.watch(apiClientProvider);
+  return LyricsService(api);
 });
